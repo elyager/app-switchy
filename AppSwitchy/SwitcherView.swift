@@ -6,6 +6,7 @@ import SwiftUI
 final class SwitcherViewModel {
     var candidates: [AppCandidate] = []
     var selectedIndex = 0
+    var itemScale: CGFloat = 1
     var onHoverCandidate: (String) -> Void = { _ in }
     var onActivateCandidate: (String) -> Void = { _ in }
 
@@ -25,9 +26,10 @@ struct SwitcherView: View {
             let naturalContentWidth = CGFloat(candidateCount) * 108
                 + CGFloat(max(candidateCount - 1, 0)) * 6
             let availableContentWidth = max(proxy.size.width - 36, 0)
-            let itemScale = naturalContentWidth > 0
+            let geometryScale = naturalContentWidth > 0
                 ? min(1, availableContentWidth / naturalContentWidth)
                 : 1
+            let itemScale = min(model.itemScale, geometryScale)
 
             HStack(spacing: 6 * itemScale) {
                 ForEach(Array(model.candidates.enumerated()), id: \.element.id) { index, candidate in

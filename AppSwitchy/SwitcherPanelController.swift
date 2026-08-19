@@ -39,10 +39,9 @@ final class SwitcherPanelController {
         model.candidates = candidates
         model.selectedIndex = selectedIndex
 
-        let naturalWidth = CGFloat(candidates.count) * 108
-            + CGFloat(max(candidates.count - 1, 0)) * 6
-            + 36
+        let naturalWidth = naturalContentWidth(candidateCount: candidates.count) + 36
         let width = min(max(naturalWidth, 220), screen.visibleFrame.width * 0.8)
+        model.itemScale = itemScale(candidateCount: candidates.count, availableWidth: width - 36)
         let size = NSSize(width: width, height: 154)
         let origin = NSPoint(
             x: screen.frame.midX - size.width / 2,
@@ -58,6 +57,21 @@ final class SwitcherPanelController {
     func update(candidates: [AppCandidate], selectedIndex: Int) {
         model.candidates = candidates
         model.selectedIndex = selectedIndex
+        model.itemScale = itemScale(
+            candidateCount: candidates.count,
+            availableWidth: panel.frame.width - 36
+        )
+    }
+
+    private func naturalContentWidth(candidateCount: Int) -> CGFloat {
+        CGFloat(candidateCount) * 108 + CGFloat(max(candidateCount - 1, 0)) * 6
+    }
+
+    private func itemScale(candidateCount: Int, availableWidth: CGFloat) -> CGFloat {
+        let naturalWidth = naturalContentWidth(candidateCount: candidateCount)
+        return naturalWidth > 0
+            ? min(1, max(availableWidth, 0) / naturalWidth)
+            : 1
     }
 
     func hide() {
