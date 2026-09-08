@@ -6,6 +6,7 @@ import SwiftUI
 final class SwitcherViewModel {
     var candidates: [AppCandidate] = []
     var selectedIndex = 0
+    var hoveredCandidateID: String?
     var onHoverCandidate: (String) -> Void = { _ in }
     var onActivateCandidate: (String) -> Void = { _ in }
 
@@ -46,7 +47,12 @@ struct SwitcherView: View {
                         )
                         .onHover { isHovering in
                             if isHovering {
+                                model.hoveredCandidateID = candidateID
                                 model.onHoverCandidate(candidateID)
+                                NSCursor.pointingHand.set()
+                            } else if model.hoveredCandidateID == candidateID {
+                                model.hoveredCandidateID = nil
+                                NSCursor.arrow.set()
                             }
                         }
                         .onTapGesture {
@@ -144,7 +150,6 @@ struct SwitcherView: View {
                     )
             }
         }
-        .background(PointingHandCursorView())
         .scaleEffect(reduceMotion || selected ? 1 : 0.96)
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selected)
         .accessibilityElement(children: .ignore)
@@ -154,24 +159,6 @@ struct SwitcherView: View {
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityAction {
             model.onActivateCandidate(candidate.id)
-        }
-    }
-}
-
-private struct PointingHandCursorView: NSViewRepresentable {
-    func makeNSView(context: Context) -> CursorView {
-        CursorView()
-    }
-
-    func updateNSView(_ nsView: CursorView, context: Context) {}
-
-    final class CursorView: NSView {
-        override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .pointingHand)
-        }
-
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            nil
         }
     }
 }

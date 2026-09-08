@@ -3,6 +3,21 @@ import SwiftUI
 
 private final class SwitcherPanel: NSPanel {
     var onCancel: () -> Void = {}
+    var isHoveringCandidate: () -> Bool = { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        super.sendEvent(event)
+        // Hosting views can reset the cursor while dispatching mouse events.
+        // Apply the tile cursor after that dispatch, including cursorUpdate.
+        switch event.type {
+        case .mouseMoved, .mouseEntered, .mouseExited, .cursorUpdate:
+            if isVisible {
+                (isHoveringCandidate() ? NSCursor.pointingHand : NSCursor.arrow).set()
+            }
+        default:
+            break
+        }
+    }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -45,6 +60,11 @@ final class SwitcherPanelController: SwitcherPresenting {
         panel.hasShadow = true
         panel.level = .popUpMenu
         panel.hidesOnDeactivate = false
+        panel.acceptsMouseMovedEvents = true
+        panel.isHoveringCandidate = { [weak model] in
+            guard let model, let id = model.hoveredCandidateID else { return false }
+            return model.candidates.contains { $0.id == id }
+        }
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.contentViewController = NSHostingController(rootView: SwitcherView(model: model))
     }
@@ -88,6 +108,8 @@ final class SwitcherPanelController: SwitcherPresenting {
     }
 
     func hide() {
+        model.hoveredCandidateID = nil
+        NSCursor.arrow.set()
         panel.orderOut(nil)
         model.candidates = []
         model.selectedIndex = 0
