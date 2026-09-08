@@ -7,163 +7,163 @@ protocol GlobalHotKeyServiceDelegate: AnyObject {
     func globalHotKeyWasReleased()
 }
 
-@MainActor
-final class GlobalHotKeyService {
-    weak var delegate: GlobalHotKeyServiceDelegate?
+private let appSwitcherHotKeySignature: OSType = 0x41535759 // ASWY
 
+@MainActor
+protocol GlobalHotKeyRegistering: AnyObject {
+    func installHandler(userData: UnsafeMutableRawPointer) -> OSStatus
+    func register(keyCode: CGKeyCode, modifiers: UInt32, id: UInt32) -> OSStatus
+    func unregisterAll()
+}
+
+/// Owns Carbon handles so registration rollback can be tested without global input.
+@MainActor
+final class CarbonHotKeyRegistrar: GlobalHotKeyRegistering {
     private var hotKeys: [EventHotKeyRef] = []
     private var eventHandler: EventHandlerRef?
-    private var repeatTask: Task<Void, Never>?
-    private var releaseTask: Task<Void, Never>?
-    private var registeredShortcut: FallbackShortcut?
-    private let signature: OSType = 0x41535759 // ASWY
 
-    func register(_ shortcut: FallbackShortcut) {
-        unregister()
-        registeredShortcut = shortcut
-
+    func installHandler(userData: UnsafeMutableRawPointer) -> OSStatus {
         var eventTypes = [
-            EventTypeSpec(
-                eventClass: OSType(kEventClassKeyboard),
-                eventKind: UInt32(kEventHotKeyPressed)
-            ),
-            EventTypeSpec(
-                eventClass: OSType(kEventClassKeyboard),
-                eventKind: UInt32(kEventHotKeyReleased)
-            )
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
         ]
-        let userData = Unmanaged.passUnretained(self).toOpaque()
-        _ = eventTypes.withUnsafeMutableBufferPointer { eventTypes in
+        let status = eventTypes.withUnsafeMutableBufferPointer { eventTypes in
             InstallEventHandler(
-                GetApplicationEventTarget(),
-                appSwitcherHotKeyCallback,
-                eventTypes.count,
-                eventTypes.baseAddress,
-                userData,
-                &eventHandler
+                GetApplicationEventTarget(), appSwitcherHotKeyCallback,
+                eventTypes.count, eventTypes.baseAddress, userData, &eventHandler
             )
         }
-
-        let modifiers: UInt32
-        switch shortcut {
-        case .commandTab:
-            modifiers = UInt32(cmdKey)
-        case .controlTab, .controlSpace:
-            modifiers = UInt32(controlKey)
-        }
-
-        let registrations: [(id: UInt32, modifiers: UInt32)] = [
-            (1, modifiers),
-            (2, modifiers | UInt32(shiftKey))
-        ]
-        for registration in registrations {
-            var hotKey: EventHotKeyRef?
-            let hotKeyID = EventHotKeyID(signature: signature, id: registration.id)
-            let status = RegisterEventHotKey(
-                UInt32(shortcut.keyCode),
-                registration.modifiers,
-                hotKeyID,
-                GetApplicationEventTarget(),
-                0,
-                &hotKey
-            )
-            if status == noErr, let hotKey {
-                hotKeys.append(hotKey)
-            }
-        }
+        return status == noErr && eventHandler == nil ? OSStatus(paramErr) : status
     }
 
-    func unregister() {
-        stopRepeating()
-        releaseTask?.cancel()
-        releaseTask = nil
-        registeredShortcut = nil
-        for hotKey in hotKeys {
-            UnregisterEventHotKey(hotKey)
-        }
+    func register(keyCode: CGKeyCode, modifiers: UInt32, id: UInt32) -> OSStatus {
+        var hotKey: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            UInt32(keyCode), modifiers,
+            EventHotKeyID(signature: appSwitcherHotKeySignature, id: id),
+            GetApplicationEventTarget(), 0, &hotKey
+        )
+        if let hotKey { hotKeys.append(hotKey) }
+        return status == noErr && hotKey == nil ? OSStatus(paramErr) : status
+    }
+
+    func unregisterAll() {
+        for hotKey in hotKeys { UnregisterEventHotKey(hotKey) }
         hotKeys.removeAll()
         if let eventHandler {
             RemoveEventHandler(eventHandler)
             self.eventHandler = nil
         }
     }
+}
 
-    func cancelActiveGesture() {
-        stopRepeating()
-        releaseTask?.cancel()
-        releaseTask = nil
+@MainActor
+final class GlobalHotKeyService {
+    weak var delegate: GlobalHotKeyServiceDelegate?
+
+    private let registrar: any GlobalHotKeyRegistering
+    private let keyIsPressed: (CGKeyCode) -> Bool
+    private let repeatScheduler = ShortcutRepeatScheduler()
+    private var releaseTask: Task<Void, Never>?
+    private var registeredShortcut: FallbackShortcut?
+    private var gestureIsActive = false
+    private var isDraining = false
+
+    init(
+        registrar: any GlobalHotKeyRegistering = CarbonHotKeyRegistrar(),
+        keyIsPressed: @escaping (CGKeyCode) -> Bool = { CGEventSource.keyState(.combinedSessionState, key: $0) }
+    ) {
+        self.registrar = registrar
+        self.keyIsPressed = keyIsPressed
     }
 
-    fileprivate func pressed(_ direction: CycleDirection) {
-        guard repeatTask == nil else { return }
-        delegate?.globalHotKeyWasPressed(direction)
+    /// Registration is atomic: either both directions work or neither remains installed.
+    @discardableResult
+    func register(_ shortcut: FallbackShortcut) -> String? {
+        unregister()
+        let handlerStatus = registrar.installHandler(userData: Unmanaged.passUnretained(self).toOpaque())
+        guard handlerStatus == noErr else {
+            unregister()
+            return "Could not start keyboard shortcuts (macOS error \(handlerStatus)). Retry the keyboard shortcut."
+        }
 
-        repeatTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                try await Task.sleep(for: HoldRepeatTiming.initialDelay)
-                while !Task.isCancelled {
-                    delegate?.globalHotKeyWasPressed(direction)
-                    try await Task.sleep(for: HoldRepeatTiming.interval)
-                }
-            } catch is CancellationError {
-                // Releasing the shortcut normally cancels the repeat task.
-            } catch {
-                // Task.sleep currently only throws on cancellation.
+        let modifiers: UInt32
+        switch shortcut {
+        case .commandTab: modifiers = UInt32(cmdKey)
+        case .controlTab, .controlSpace: modifiers = UInt32(controlKey)
+        }
+        for (id, flags) in [(UInt32(1), modifiers), (UInt32(2), modifiers | UInt32(shiftKey))] {
+            let status = registrar.register(keyCode: shortcut.keyCode, modifiers: flags, id: id)
+            guard status == noErr else {
+                unregister()
+                return "Could not register \(shortcut.title) (macOS error \(status)). Choose another shortcut or close the app using it."
             }
         }
+        registeredShortcut = shortcut
+        return nil
     }
 
-    fileprivate func released() {
-        stopRepeating()
+    func unregister() {
+        repeatScheduler.stop()
+        releaseTask?.cancel()
+        releaseTask = nil
+        gestureIsActive = false
+        isDraining = false
+        registeredShortcut = nil
+        registrar.unregisterAll()
+    }
+
+    func cancelActiveGesture() {
+        repeatScheduler.stop()
+        guard gestureIsActive else { return }
+        isDraining = true
         waitForFullRelease()
     }
 
-    private func stopRepeating() {
-        repeatTask?.cancel()
-        repeatTask = nil
+    func pressed(_ direction: CycleDirection) {
+        guard registeredShortcut != nil, !isDraining else { return }
+        releaseTask?.cancel()
+        releaseTask = nil
+        gestureIsActive = true
+        repeatScheduler.start(direction) { [weak self] direction in
+            self?.delegate?.globalHotKeyWasPressed(direction)
+        }
+    }
+
+    func released() {
+        repeatScheduler.stop()
+        guard gestureIsActive else { return }
+        waitForFullRelease()
     }
 
     private func waitForFullRelease() {
         releaseTask?.cancel()
-        guard let registeredShortcut else {
-            delegate?.globalHotKeyWasReleased()
-            return
-        }
-
+        guard let registeredShortcut else { return }
         releaseTask = Task { @MainActor [weak self] in
-            guard let self else { return }
             do {
-                while shortcutPartIsPressed(registeredShortcut) {
+                while self?.shortcutPartIsPressed(registeredShortcut) == true {
                     try await Task.sleep(for: .milliseconds(20))
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
+                let shouldCommit = gestureIsActive && !isDraining
                 releaseTask = nil
-                delegate?.globalHotKeyWasReleased()
-            } catch is CancellationError {
-                // Unregistering the hotkey cancels release tracking.
+                gestureIsActive = false
+                isDraining = false
+                if shouldCommit { delegate?.globalHotKeyWasReleased() }
             } catch {
-                // Task.sleep currently only throws on cancellation.
+                // Backend changes and a fresh press cancel release tracking.
             }
         }
     }
 
     private func shortcutPartIsPressed(_ shortcut: FallbackShortcut) -> Bool {
-        let sourceState = CGEventSourceStateID.combinedSessionState
-        if CGEventSource.keyState(sourceState, key: shortcut.keyCode) {
-            return true
-        }
-
+        if keyIsPressed(shortcut.keyCode) { return true }
         let modifierKeyCodes: [CGKeyCode]
         switch shortcut {
-        case .commandTab:
-            modifierKeyCodes = [54, 55]
-        case .controlTab, .controlSpace:
-            modifierKeyCodes = [59, 62]
+        case .commandTab: modifierKeyCodes = [54, 55]
+        case .controlTab, .controlSpace: modifierKeyCodes = [59, 62]
         }
-        return modifierKeyCodes.contains {
-            CGEventSource.keyState(sourceState, key: $0)
-        }
+        return modifierKeyCodes.contains(where: keyIsPressed)
     }
 }
 
@@ -172,26 +172,22 @@ private func appSwitcherHotKeyCallback(
     event: EventRef?,
     userData: UnsafeMutableRawPointer?
 ) -> OSStatus {
-    guard let event, let userData else { return OSStatus(eventNotHandledErr) }
+    guard let event, let userData, let direction = hotKeyDirection(from: event) else {
+        return OSStatus(eventNotHandledErr)
+    }
     let service = Unmanaged<GlobalHotKeyService>.fromOpaque(userData).takeUnretainedValue()
     let eventKind = GetEventKind(event)
-    let direction = eventKind == UInt32(kEventHotKeyPressed)
-        ? hotKeyDirection(from: event)
-        : nil
-    MainActor.assumeIsolated {
+    return MainActor.assumeIsolated {
         switch eventKind {
-        case UInt32(kEventHotKeyPressed):
-            service.pressed(direction ?? .forward)
-        case UInt32(kEventHotKeyReleased):
-            service.released()
-        default:
-            break
+        case UInt32(kEventHotKeyPressed): service.pressed(direction)
+        case UInt32(kEventHotKeyReleased): service.released()
+        default: return OSStatus(eventNotHandledErr)
         }
+        return noErr
     }
-    return noErr
 }
 
-private func hotKeyDirection(from event: EventRef) -> CycleDirection {
+private func hotKeyDirection(from event: EventRef) -> CycleDirection? {
     var hotKeyID = EventHotKeyID()
     let status = GetEventParameter(
         event,
@@ -202,5 +198,10 @@ private func hotKeyDirection(from event: EventRef) -> CycleDirection {
         nil,
         &hotKeyID
     )
-    return status == noErr && hotKeyID.id == 2 ? .backward : .forward
+    guard status == noErr, hotKeyID.signature == appSwitcherHotKeySignature else { return nil }
+    switch hotKeyID.id {
+    case 1: return .forward
+    case 2: return .backward
+    default: return nil
+    }
 }

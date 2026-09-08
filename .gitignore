@@ -6,4 +6,5 @@ build/
 *.dSYM
 *.xcuserstate
 xcuserdata/
-
+*.xcresult/
+dist/*

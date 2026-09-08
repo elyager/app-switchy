@@ -2,43 +2,71 @@ import AppKit
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    let preferences = AppPreferences()
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let preferences: AppPreferences
+    private let isTestHost: Bool
     let permissions = PermissionService()
 
     lazy var settingsModel = SettingsViewModel(preferences: preferences, permissions: permissions)
 
     private lazy var recentStore = RecentApplicationStore()
     private lazy var discoveryService = WindowDiscoveryService(recentStore: recentStore)
-    private let stateMachine = SwitcherStateMachine()
     private let activationService = ActivationService()
-    private let panelController = SwitcherPanelController()
+    private lazy var panelController = SwitcherPanelController()
     private let eventTapService = EventTapService()
     private let globalHotKeyService = GlobalHotKeyService()
 
+    private lazy var coordinator = SwitcherCoordinator(
+        discovery: discoveryService,
+        activation: activationService,
+        presentation: panelController,
+        currentApplicationID: {
+            NSWorkspace.shared.frontmostApplication.map { RecentApplicationStore.identity(for: $0) }
+        },
+        cancelInput: { [weak self] in
+            self?.eventTapService.cancelActiveGesture()
+            self?.globalHotKeyService.cancelActiveGesture()
+        },
+        activationFailed: { NSSound.beep() }
+    )
+
+    private(set) var servicesStarted = false
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     private var terminationObserver: NSObjectProtocol?
 
     override init() {
+        isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+        let defaults = isTestHost
+            ? UserDefaults(suiteName: "AppSwitchyTests.Host.\(UUID().uuidString)")!
+            : .standard
+        preferences = AppPreferences(defaults: defaults)
         super.init()
         preferences.onChange = { [weak self] in
             self?.preferencesDidChange()
         }
         settingsModel.retryEventTap = { [weak self] in
-            self?.eventTapService.start()
+            self?.retryKeyboardServices()
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Unit tests load this executable. Do not observe/persist desktop activity,
+        // register global shortcuts, or present windows inside the test host.
+        guard !isTestHost else { return }
+        servicesStarted = true
         NSApp.setActivationPolicy(.accessory)
         configureStatusItem()
         panelController.setInteractionHandlers(
             onHover: { [weak self] candidateID in
-                self?.hoverCandidate(candidateID)
+                self?.coordinator.select(candidateID)
             },
             onActivate: { [weak self] candidateID in
-                self?.activateCandidate(candidateID)
+                self?.coordinator.activate(candidateID)
+            },
+            onCancel: { [weak self] in
+                self?.coordinator.cancel()
             }
         )
 
@@ -55,6 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard servicesStarted else { return }
+        servicesStarted = false
+        coordinator.cancel()
         eventTapService.stop()
         globalHotKeyService.unregister()
         recentStore.stop()
@@ -64,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        guard servicesStarted else { return }
         permissions.refresh()
         if !eventTapService.isHealthy {
             eventTapService.start()
@@ -96,101 +128,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
                     as? NSRunningApplication else { return }
             MainActor.assumeIsolated {
-                self?.applicationTerminated(application.processIdentifier)
+                self?.coordinator.applicationTerminated(application.processIdentifier)
             }
         }
     }
 
-    private func triggerCycle(_ direction: CycleDirection) {
-        if stateMachine.phase == .tracking {
-            stateMachine.cycle(direction)
-            panelController.update(
-                candidates: stateMachine.candidates,
-                selectedIndex: stateMachine.selectedIndex
-            )
-            return
-        }
-
-        guard stateMachine.phase == .idle else { return }
-        let screen = screenContainingPointer()
-        let candidates = discoveryService.candidates(
-            scope: preferences.displayScope,
-            switcherScreen: screen
-        )
-        let currentID = NSWorkspace.shared.frontmostApplication.map(RecentApplicationStore.identity)
-
-        if candidates.count == 1, candidates.first?.id == currentID {
-            return
-        }
-
-        guard stateMachine.begin(
-            candidates: candidates,
-            currentApplicationID: currentID,
-            direction: direction
-        ) else { return }
-
-        panelController.show(
-            candidates: stateMachine.candidates,
-            selectedIndex: stateMachine.selectedIndex,
-            on: screen
-        )
-    }
-
-    private func commitSelection() {
-        let candidate = stateMachine.prepareCommit()
-        panelController.hide()
-        if let candidate, activationService.activate(candidate) {
-            recentStore.record(candidate: candidate)
-        }
-        stateMachine.reset()
-    }
-
-    private func hoverCandidate(_ candidateID: String) {
-        stateMachine.select(candidateID: candidateID)
-        panelController.update(
-            candidates: stateMachine.candidates,
-            selectedIndex: stateMachine.selectedIndex
-        )
-    }
-
-    private func activateCandidate(_ candidateID: String) {
-        stateMachine.select(candidateID: candidateID)
-        eventTapService.cancelActiveGesture()
-        globalHotKeyService.cancelActiveGesture()
-        commitSelection()
-    }
-
-    private func cancelSelection() {
-        stateMachine.cancel()
-        panelController.hide()
-        stateMachine.reset()
-    }
-
-    private func applicationTerminated(_ processIdentifier: pid_t) {
-        stateMachine.removeCandidate(processIdentifier: processIdentifier)
-        if stateMachine.phase == .cancelled {
-            panelController.hide()
-            stateMachine.reset()
-        } else if stateMachine.phase == .tracking {
-            panelController.update(
-                candidates: stateMachine.candidates,
-                selectedIndex: stateMachine.selectedIndex
-            )
-        }
-    }
-
     private func preferencesDidChange() {
+        guard servicesStarted else { return }
+        coordinator.cancel()
         eventTapService.fallbackShortcut = preferences.fallbackShortcut
         if !eventTapService.isHealthy {
-            globalHotKeyService.register(preferences.fallbackShortcut)
+            registerFallback()
         }
     }
 
-    private func screenContainingPointer() -> NSScreen {
+    private func registerFallback() {
+        let error = globalHotKeyService.register(preferences.fallbackShortcut)
+        permissions.setFallbackStatus(isRegistered: error == nil, error: error)
+    }
+
+    private func retryKeyboardServices() {
+        guard servicesStarted else { return }
+        coordinator.cancel()
+        eventTapService.start()
+    }
+
+    private func screenContainingPointer() -> NSScreen? {
         let pointer = NSEvent.mouseLocation
         return NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) })
             ?? NSScreen.main
-            ?? NSScreen.screens[0]
+            ?? NSScreen.screens.first
     }
 
     private func openSettings() {
@@ -198,13 +165,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let controller = NSHostingController(rootView: SettingsView(model: settingsModel))
             let window = NSWindow(contentViewController: controller)
             window.title = "App Switchy Settings"
+            window.delegate = self
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
             window.center()
             settingsWindow = window
         }
+        settingsModel.isVisible = true
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === settingsWindow {
+            settingsModel.isVisible = false
+        }
     }
 
     @objc private func openSettingsAction() {
@@ -212,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func retryEventTap() {
-        eventTapService.start()
+        retryKeyboardServices()
     }
 
     @objc private func quit() {
@@ -222,33 +197,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 extension AppDelegate: EventTapServiceDelegate {
     func eventTapDidTriggerCycle(_ direction: CycleDirection) {
-        triggerCycle(direction)
+        coordinator.cycle(direction, scope: preferences.displayScope, screen: screenContainingPointer())
     }
 
     func eventTapDidRequestCommit() {
-        commitSelection()
+        coordinator.commit()
     }
 
     func eventTapDidRequestCancel() {
-        cancelSelection()
+        coordinator.cancel()
     }
 
     func eventTapHealthDidChange(_ healthy: Bool) {
+        guard servicesStarted else { return }
+        coordinator.cancel()
         permissions.setEventTapHealthy(healthy)
         if healthy {
             globalHotKeyService.unregister()
+            permissions.setFallbackStatus(isRegistered: false, error: nil)
         } else {
-            globalHotKeyService.register(preferences.fallbackShortcut)
+            registerFallback()
         }
     }
 }
 
 extension AppDelegate: GlobalHotKeyServiceDelegate {
     func globalHotKeyWasPressed(_ direction: CycleDirection) {
-        triggerCycle(direction)
+        coordinator.cycle(direction, scope: preferences.displayScope, screen: screenContainingPointer())
     }
 
     func globalHotKeyWasReleased() {
-        commitSelection()
+        coordinator.commit()
     }
 }

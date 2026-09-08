@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import os
 
 enum WindowFilter {
     static func qualifies(
@@ -23,14 +24,22 @@ enum WindowFilter {
 }
 
 @MainActor
-final class WindowDiscoveryService {
+final class WindowDiscoveryService: WindowDiscovering {
     private let recentStore: RecentApplicationStore
+    private let resolveCandidate: @MainActor (WindowSnapshot) -> AppCandidate?
+    private let signposter = OSSignposter(subsystem: "com.elyager.AppSwitchy", category: "Switching")
 
-    init(recentStore: RecentApplicationStore) {
+    init(
+        recentStore: RecentApplicationStore,
+        resolveCandidate: @escaping @MainActor (WindowSnapshot) -> AppCandidate? = WindowDiscoveryService.resolveCandidate
+    ) {
         self.recentStore = recentStore
+        self.resolveCandidate = resolveCandidate
     }
 
     func candidates(scope: DisplayScope, switcherScreen: NSScreen?) -> [AppCandidate] {
+        let interval = signposter.beginInterval("DiscoverWindows")
+        defer { signposter.endInterval("DiscoverWindows", interval) }
         let displayBounds = boundsForEligibleDisplays(scope: scope, switcherScreen: switcherScreen)
         guard !displayBounds.isEmpty else { return [] }
 
@@ -40,35 +49,25 @@ final class WindowDiscoveryService {
             return []
         }
 
-        let snapshots = rawWindows.enumerated().compactMap(Self.parseWindow)
-        let ownPID = ProcessInfo.processInfo.processIdentifier
+        return candidates(
+            from: rawWindows.enumerated().compactMap(Self.parseWindow),
+            ownPID: ProcessInfo.processInfo.processIdentifier,
+            displayBounds: displayBounds
+        )
+    }
+
+    func candidates(from snapshots: [WindowSnapshot], ownPID: pid_t, displayBounds: [CGRect]) -> [AppCandidate] {
         var grouped: [String: AppCandidate] = [:]
-
+        var resolvedOwners: Set<pid_t> = []
         for window in snapshots {
-            guard let app = NSRunningApplication(processIdentifier: window.ownerPID),
-                  !app.isTerminated else { continue }
-
-            let isRegular = app.activationPolicy == .regular
-            guard WindowFilter.qualifies(
-                window,
-                ownPID: ownPID,
-                displayBounds: displayBounds,
-                ownerIsRegularApplication: isRegular
-            ) else { continue }
-
-            let identity = RecentApplicationStore.identity(for: app)
-            guard grouped[identity] == nil else { continue }
-
-            let fallbackIcon = NSImage(systemSymbolName: "app", accessibilityDescription: "Application")
-                ?? NSImage(size: NSSize(width: 64, height: 64))
-            grouped[identity] = AppCandidate(
-                id: identity,
-                bundleIdentifier: app.bundleIdentifier,
-                pid: window.ownerPID,
-                name: app.localizedName ?? window.ownerName ?? app.bundleIdentifier ?? "Application",
-                icon: app.icon ?? fallbackIcon,
-                frontmostWindowRank: window.rank
-            )
+            // Geometry filtering is cheap. Resolve process metadata/icons only once
+            // for each owner with a qualifying window in this fresh snapshot.
+            guard WindowFilter.qualifies(window, ownPID: ownPID, displayBounds: displayBounds,
+                                         ownerIsRegularApplication: true),
+                  resolvedOwners.insert(window.ownerPID).inserted,
+                  let candidate = resolveCandidate(window),
+                  grouped[candidate.id] == nil else { continue }
+            grouped[candidate.id] = candidate
         }
 
         return grouped.values.sorted { left, right in
@@ -80,6 +79,21 @@ final class WindowDiscoveryService {
             }
             return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
         }
+    }
+
+    private static func resolveCandidate(_ window: WindowSnapshot) -> AppCandidate? {
+        guard let app = NSRunningApplication(processIdentifier: window.ownerPID),
+              !app.isTerminated, app.activationPolicy == .regular else { return nil }
+        let fallbackIcon = NSImage(systemSymbolName: "app", accessibilityDescription: "Application")
+            ?? NSImage(size: NSSize(width: 64, height: 64))
+        return AppCandidate(
+            id: RecentApplicationStore.identity(for: app),
+            bundleIdentifier: app.bundleIdentifier,
+            pid: window.ownerPID,
+            name: app.localizedName ?? window.ownerName ?? app.bundleIdentifier ?? "Application",
+            icon: app.icon ?? fallbackIcon,
+            frontmostWindowRank: window.rank
+        )
     }
 
     private func boundsForEligibleDisplays(scope: DisplayScope, switcherScreen: NSScreen?) -> [CGRect] {

@@ -1,14 +1,18 @@
 import AppKit
 
 @MainActor
-final class ActivationService {
+final class ActivationService: ApplicationActivating {
+    private let activateProcess: @MainActor (pid_t) -> Bool
+
+    init(activateProcess: @escaping @MainActor (pid_t) -> Bool = { processIdentifier in
+        guard let application = NSRunningApplication(processIdentifier: processIdentifier),
+              !application.isTerminated else { return false }
+        return application.activate()
+    }) {
+        self.activateProcess = activateProcess
+    }
+
     func activate(_ candidate: AppCandidate) -> Bool {
-        guard let application = NSRunningApplication(processIdentifier: candidate.pid),
-              !application.isTerminated else {
-            return false
-        }
-        application.activate()
-        return true
+        activateProcess(candidate.pid)
     }
 }
-

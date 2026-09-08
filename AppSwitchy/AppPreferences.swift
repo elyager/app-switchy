@@ -9,6 +9,7 @@ final class AppPreferences {
 
     var fallbackShortcut: FallbackShortcut {
         didSet {
+            guard fallbackShortcut != oldValue else { return }
             defaults.set(fallbackShortcut.rawValue, forKey: Keys.fallbackShortcut)
             onChange?()
         }
@@ -16,6 +17,7 @@ final class AppPreferences {
 
     var displayScope: DisplayScope {
         didSet {
+            guard displayScope != oldValue else { return }
             defaults.set(displayScope.rawValue, forKey: Keys.displayScope)
             onChange?()
         }
@@ -30,6 +32,9 @@ final class AppPreferences {
         displayScope = DisplayScope(
             rawValue: defaults.string(forKey: Keys.displayScope) ?? ""
         ) ?? .allVisible
+        if storedShortcut == "optionTab" {
+            defaults.set(fallbackShortcut.rawValue, forKey: Keys.fallbackShortcut)
+        }
     }
 
     private enum Keys {

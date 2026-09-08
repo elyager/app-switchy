@@ -7,9 +7,10 @@ PROJECT="$SCRIPT_DIR/AppSwitchy.xcodeproj"
 SCHEME="AppSwitchy"
 APP_NAME="App Switchy.app"
 BUNDLE_ID="com.elyager.AppSwitchy"
-SIGNING_IDENTITY="Developer ID Application: ERIK ELYAGER (5B5828RKLU)"
+SIGNING_IDENTITY="${APP_SWITCHY_SIGNING_IDENTITY:-Developer ID Application: ERIK ELYAGER (5B5828RKLU)}"
 INSTALLED_APP="/Applications/$APP_NAME"
 BACKUP_DIR="$HOME/Library/Application Support/App Switchy/Backups"
+source "$SCRIPT_DIR/scripts/signing-common.sh"
 
 BUILD_ROOT="$(mktemp -d /tmp/app-switchy-install-build.XXXXXX)"
 STAGING_ROOT=""
@@ -38,6 +39,7 @@ if [[ ! -w /Applications ]]; then
     print -u2 "Cannot write to /Applications. Run this script from an administrator account."
     exit 1
 fi
+require_signing_identity "$SIGNING_IDENTITY"
 
 print "Building App Switchy…"
 xcodebuild \
@@ -45,6 +47,7 @@ xcodebuild \
     -scheme "$SCHEME" \
     -configuration Release \
     -derivedDataPath "$BUILD_ROOT" \
+    -jobs 1 \
     CODE_SIGNING_ALLOWED=NO \
     build
 
@@ -54,26 +57,21 @@ if [[ ! -d "$BUILT_APP" ]]; then
     exit 1
 fi
 
-if security find-identity -v -p codesigning \
-    | grep -Fq "\"$SIGNING_IDENTITY\""; then
-    print "Signing with the Apple-issued Developer ID identity…"
-    /usr/bin/codesign \
-        --force \
-        --deep \
-        --sign "$SIGNING_IDENTITY" \
-        --identifier "$BUNDLE_ID" \
-        "$BUILT_APP"
-else
-    print -u2 "The required Developer ID signing identity is missing:"
-    print -u2 "  $SIGNING_IDENTITY"
-    exit 1
-fi
-/usr/bin/codesign --verify --deep --strict "$BUILT_APP"
+print "Signing with hardened runtime and a secure timestamp…"
+/usr/bin/codesign \
+    --force \
+    --options runtime \
+    --timestamp \
+    --sign "$SIGNING_IDENTITY" \
+    --identifier "$BUNDLE_ID" \
+    "$BUILT_APP"
+verify_developer_id_app "$BUILT_APP"
 
 STAGING_ROOT="$(mktemp -d /Applications/.app-switchy-install.XXXXXX)"
 STAGED_APP="$STAGING_ROOT/$APP_NAME"
 PREVIOUS_APP="$STAGING_ROOT/previous-$APP_NAME"
 /usr/bin/ditto "$BUILT_APP" "$STAGED_APP"
+verify_developer_id_app "$STAGED_APP"
 
 if [[ -e "$INSTALLED_APP" ]]; then
     mkdir -p "$BACKUP_DIR"
@@ -115,6 +113,7 @@ if [[ ! -x "$INSTALLED_APP/Contents/MacOS/App Switchy" ]]; then
     print -u2 "Installed app verification failed."
     exit 1
 fi
+verify_developer_id_app "$INSTALLED_APP"
 
 open "$INSTALLED_APP"
 print "Installed and launched App Switchy."

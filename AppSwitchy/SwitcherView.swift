@@ -6,76 +6,97 @@ import SwiftUI
 final class SwitcherViewModel {
     var candidates: [AppCandidate] = []
     var selectedIndex = 0
-    var itemScale: CGFloat = 1
     var onHoverCandidate: (String) -> Void = { _ in }
     var onActivateCandidate: (String) -> Void = { _ in }
 
-    var selectedID: String? {
-        candidates.indices.contains(selectedIndex) ? candidates[selectedIndex].id : nil
+    var selectedCandidate: AppCandidate? {
+        candidates.indices.contains(selectedIndex) ? candidates[selectedIndex] : nil
     }
 }
 
 struct SwitcherView: View {
     @Bindable var model: SwitcherViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private let panelCornerRadius: CGFloat = 26
 
     var body: some View {
         GeometryReader { proxy in
-            let candidateCount = model.candidates.count
-            let naturalContentWidth = CGFloat(candidateCount) * 108
-                + CGFloat(max(candidateCount - 1, 0)) * 6
-            let availableContentWidth = max(proxy.size.width - 36, 0)
-            let geometryScale = naturalContentWidth > 0
-                ? min(1, availableContentWidth / naturalContentWidth)
-                : 1
-            let itemScale = min(model.itemScale, geometryScale)
+            let layout = SwitcherLayout(
+                candidateCount: model.candidates.count,
+                containerWidth: proxy.size.width
+            )
+            let itemScale = layout.itemScale
 
-            HStack(spacing: 6 * itemScale) {
-                ForEach(Array(model.candidates.enumerated()), id: \.element.id) { index, candidate in
-                    candidateView(
-                        candidate,
-                        selected: index == model.selectedIndex,
-                        scale: itemScale
-                    )
+            VStack(spacing: 8) {
+                HStack(spacing: SwitcherLayout.itemSpacing * itemScale) {
+                    ForEach(Array(model.candidates.enumerated()), id: \.element.id) { index, candidate in
+                        let candidateID = candidate.id
+                        let isSelected = index == model.selectedIndex
+
+                        candidateView(
+                            candidate,
+                            selected: isSelected,
+                            scale: itemScale,
+                            showsInlineLabel: !layout.showsSelectedLabel
+                        )
                         .contentShape(
                             RoundedRectangle(cornerRadius: 18 * itemScale, style: .continuous)
                         )
                         .onHover { isHovering in
                             if isHovering {
-                                model.onHoverCandidate(candidate.id)
+                                model.onHoverCandidate(candidateID)
                             }
                         }
                         .onTapGesture {
-                            model.onActivateCandidate(candidate.id)
+                            model.onActivateCandidate(candidateID)
                         }
+                        .help(candidate.name)
+                    }
+                }
+
+                if layout.showsSelectedLabel, let selected = model.selectedCandidate {
+                    Text(selected.name)
+                        .font(.system(size: SwitcherLayout.selectedLabelSize, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, SwitcherLayout.horizontalPadding)
             .padding(.vertical, 16)
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .background {
             TahoeGlassSurface(cornerRadius: panelCornerRadius)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.38), .white.opacity(0.10)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
+            if contrast == .increased {
+                RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous)
+                    .strokeBorder(.primary, lineWidth: 1)
+            } else {
+                RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.38), .white.opacity(0.10)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous))
-        .padding(1)
+        .padding(SwitcherLayout.borderInset)
     }
 
     private func candidateView(
         _ candidate: AppCandidate,
         selected: Bool,
-        scale: CGFloat
+        scale: CGFloat,
+        showsInlineLabel: Bool
     ) -> some View {
         VStack(spacing: 7 * scale) {
             Image(nsImage: candidate.icon)
@@ -84,27 +105,30 @@ struct SwitcherView: View {
                 .frame(width: 68 * scale, height: 68 * scale)
                 .shadow(color: .black.opacity(selected ? 0.24 : 0.16), radius: 5, y: 2)
 
-            Text(candidate.name)
-                .font(
-                    .system(
-                        size: 12 * scale,
-                        weight: selected ? .semibold : .medium,
-                        design: .rounded
+            if showsInlineLabel {
+                Text(candidate.name)
+                    .font(
+                        .system(
+                            size: SwitcherLayout.inlineLabelSize * scale,
+                            weight: selected ? .semibold : .medium,
+                            design: .rounded
+                        )
                     )
-                )
-                .foregroundStyle(selected ? .primary : .secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: 96 * scale)
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(width: 96 * scale)
+            }
         }
         .padding(.vertical, 10 * scale)
         .padding(.horizontal, 6 * scale)
-        .frame(width: 108 * scale)
+        .frame(width: SwitcherLayout.itemWidth * scale)
+        .frame(minHeight: showsInlineLabel ? nil : 44)
         .background {
             if selected {
                 TahoeGlassSurface(
                     cornerRadius: 18 * scale,
-                    tintColor: NSColor.controlAccentColor.withAlphaComponent(0.22)
+                    tintColor: NSColor.controlAccentColor.withAlphaComponent(contrast == .increased ? 0.35 : 0.22)
                 )
             } else {
                 RoundedRectangle(cornerRadius: 18 * scale, style: .continuous)
@@ -114,14 +138,19 @@ struct SwitcherView: View {
         .overlay {
             if selected {
                 RoundedRectangle(cornerRadius: 18 * scale, style: .continuous)
-                    .strokeBorder(.white.opacity(0.28), lineWidth: 1)
+                    .strokeBorder(
+                        contrast == .increased ? Color.primary : .white.opacity(0.28),
+                        lineWidth: contrast == .increased ? 2 : 1
+                    )
             }
         }
-        .scaleEffect(selected ? 1 : 0.96)
-        .animation(.snappy(duration: 0.2), value: selected)
+        .background(PointingHandCursorView())
+        .scaleEffect(reduceMotion || selected ? 1 : 0.96)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selected)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(candidate.name)
         .accessibilityValue(selected ? "Selected" : "")
+        .accessibilityAddTraits(.isButton)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityAction {
             model.onActivateCandidate(candidate.id)
@@ -129,7 +158,52 @@ struct SwitcherView: View {
     }
 }
 
-private struct TahoeGlassSurface: NSViewRepresentable {
+private struct PointingHandCursorView: NSViewRepresentable {
+    func makeNSView(context: Context) -> CursorView {
+        CursorView()
+    }
+
+    func updateNSView(_ nsView: CursorView, context: Context) {}
+
+    final class CursorView: NSView {
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+    }
+}
+
+private struct TahoeGlassSurface: View {
+    let cornerRadius: CGFloat
+    var tintColor: NSColor?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if reduceTransparency {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .overlay {
+                    if let tintColor {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color(nsColor: tintColor))
+                    }
+                }
+        } else {
+            PlatformGlassSurface(cornerRadius: cornerRadius, tintColor: tintColor)
+                .overlay {
+                    if #unavailable(macOS 26.0), let tintColor {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color(nsColor: tintColor))
+                    }
+                }
+        }
+    }
+}
+
+private struct PlatformGlassSurface: NSViewRepresentable {
     let cornerRadius: CGFloat
     var tintColor: NSColor?
 

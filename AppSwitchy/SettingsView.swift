@@ -6,10 +6,34 @@ final class SettingsViewModel {
     let preferences: AppPreferences
     let permissions: PermissionService
     var retryEventTap: () -> Void = {}
+    var isVisible = false
 
     init(preferences: AppPreferences, permissions: PermissionService) {
         self.preferences = preferences
         self.permissions = permissions
+    }
+
+    var keyboardStatusTitle: String {
+        switch permissions.keyboardStatus {
+        case .ready: "Ready"
+        case .basic: "Basic shortcut available"
+        case .requiresAccessibility: "Accessibility access required"
+        case .unavailable: "Keyboard shortcut unavailable"
+        }
+    }
+
+    var shortcutInstructions: String {
+        let shortcut = preferences.fallbackShortcut.title
+        if permissions.eventTapHealthy {
+            return "\(shortcut) opens App Switchy. Add Shift to move backward. Option-Tab opens the macOS switcher."
+        }
+        if permissions.fallbackRegistered {
+            let recovery = permissions.accessibilityTrusted ? "Retry to restore" : "Enable Accessibility for"
+            return "\(shortcut) opens App Switchy in basic mode. \(recovery) full keyboard switching and Option-Tab access to the macOS switcher."
+        }
+        return permissions.accessibilityTrusted
+            ? "Retry keyboard switching or choose another shortcut if it is already in use."
+            : "Enable Accessibility to start full keyboard switching."
     }
 }
 
@@ -25,7 +49,8 @@ struct SettingsView: View {
                     Circle()
                         .fill(model.permissions.eventTapHealthy ? Color.green : Color.orange)
                         .frame(width: 9, height: 9)
-                    Text(model.permissions.eventTapHealthy ? "Ready" : "Accessibility access required")
+                        .accessibilityHidden(true)
+                    Text(model.keyboardStatusTitle)
                     Spacer()
                     if !model.permissions.accessibilityTrusted {
                         Button("Enable Accessibility", action: model.permissions.requestAccessibility)
@@ -34,12 +59,21 @@ struct SettingsView: View {
                     }
                 }
 
-                if model.permissions.eventTapHealthy {
-                    Text("Command-Tab opens App Switchy. Option-Tab opens the macOS switcher.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Accessibility is the only keyboard permission App Switchy needs. Input Monitoring and Screen Recording are not required.")
-                        .foregroundStyle(.secondary)
+                LabeledContent("Accessibility", value: model.permissions.accessibilityTrusted ? "Allowed" : "Not allowed")
+
+                Picker("Shortcut", selection: $preferences.fallbackShortcut) {
+                    ForEach(FallbackShortcut.allCases) { shortcut in
+                        Text(shortcut.title).tag(shortcut)
+                    }
+                }
+
+                Text(model.shortcutInstructions)
+                    .foregroundStyle(.secondary)
+
+                if let error = model.permissions.fallbackError, !model.permissions.eventTapHealthy {
+                    Text(error)
+                        .font(.callout)
+                        .foregroundStyle(.red)
                 }
             }
 
@@ -53,10 +87,19 @@ struct SettingsView: View {
                 Toggle(
                     "Launch at login",
                     isOn: Binding(
-                        get: { model.permissions.launchAtLoginEnabled },
+                        get: { model.permissions.launchAtLoginRequested },
                         set: { model.permissions.setLaunchAtLogin($0) }
                     )
                 )
+
+                if model.permissions.launchAtLoginNeedsApproval {
+                    Text("Launch at login is waiting for approval in System Settings.")
+                        .foregroundStyle(.secondary)
+                    Button("Open Login Items", action: model.permissions.openLoginItems)
+                } else if model.permissions.launchAtLoginStatus == .notFound {
+                    Text("The login item could not be found. Run the installed copy of App Switchy and try again.")
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if let error = model.permissions.lastError {
@@ -68,19 +111,24 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 310)
+        .frame(width: 500, height: 470)
         .onAppear {
+            model.isVisible = true
             model.permissions.refresh()
+        }
+        .onDisappear {
+            model.isVisible = false
         }
         .onChange(of: model.permissions.accessibilityTrusted) { wasTrusted, isTrusted in
             if !wasTrusted, isTrusted {
                 model.retryEventTap()
             }
         }
-        .task {
+        .task(id: model.isVisible) {
+            guard model.isVisible else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, model.isVisible else { return }
                 model.permissions.refresh()
             }
         }

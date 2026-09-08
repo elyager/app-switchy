@@ -1,0 +1,49 @@
+name: macOS tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      # macOS 26 SDK is needed to compile the availability-guarded glass view.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell syntax
+        run: |
+          for script in install.sh scripts/*.sh; do
+            zsh -n "$script"
+          done
+      - name: Check signing validation fixtures
+        run: ./scripts/test-signing.sh
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project AppSwitchy.xcodeproj \
+            -scheme AppSwitchy \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/app-switchy-derived" \
+            -resultBundlePath "$RUNNER_TEMP/AppSwitchy.xcresult" \
+            -jobs 1 \
+            CODE_SIGNING_ALLOWED=NO \
+            -destination 'platform=macOS' \
+            2>&1 | tee "$RUNNER_TEMP/app-switchy-tests.log"
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-test-results
+          path: |
+            ${{ runner.temp }}/AppSwitchy.xcresult
+            ${{ runner.temp }}/app-switchy-tests.log
+          if-no-files-found: warn
+          retention-days: 14

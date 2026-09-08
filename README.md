@@ -9,19 +9,20 @@ App Switchy is a macOS 15+ menu-bar utility that provides a desktop-aware applic
 - The candidate list is captured before the panel appears and stays stable during a switching gesture.
 - Candidates are grouped by application and sorted using a persisted most-recently-used history.
 - Windows must be on screen, layer zero, nontransparent, at least 100 by 80 points, and owned by a regular GUI application.
-- The switcher uses a non-activating AppKit panel with a SwiftUI icon strip that scales down to fit the display.
+- The switcher uses a non-activating AppKit panel with a SwiftUI icon strip that scales down to fit the display. When inline names would fall below 10 points, it replaces them with the selected app's name at an unscaled 13 points below the icons.
 - The switcher considers all visible displays by default and appears on the display containing the pointer.
-- Command-Tab is the default shortcut. Holding both keys continuously cycles through apps; releasing only one key stops on the current selection, and releasing both activates it. The shortcut can be changed to Control-Tab or Control-Space.
+- Command-Tab is the default shortcut. Holding both keys continuously cycles through apps; releasing only one key stops on the current selection, and releasing both activates it. Settings includes a shortcut picker for Command-Tab, Control-Tab, or Control-Space, with instructions that reflect the chosen shortcut.
 - Moving the pointer over an icon selects it, and clicking the icon immediately activates that application.
-- When the event tap is unavailable, holding the configured global hotkey keeps cycling through apps and releasing it activates the selection.
+- When keyboard interception is unavailable and the configured global shortcut registers successfully, basic mode keeps cycling while both keys are held and activates the selection after release. Settings distinguishes full operation, basic mode, missing Accessibility permission, and unavailable shortcuts, including registration errors.
+- Launch-at-login settings preserve the requested state while approval is pending and offer a button to open Login Items in System Settings.
 
 Minimized, hidden, and off-Space windows are intentionally excluded. Apps assigned to every desktop can appear on every Space.
 
 ## Build and run
 
-Open `AppSwitchy.xcodeproj`, select the `AppSwitchy` scheme, choose a development team if signing is desired, and run the app. The project uses Swift 6, has a macOS 15 deployment target, enables the hardened runtime, and disables App Sandbox because it installs a session event tap.
+Open `AppSwitchy.xcodeproj` in Xcode 26 or later, select the `AppSwitchy` scheme, choose a development team if signing is desired, and run the app. The project uses Swift 6, has a macOS 15 deployment target, enables the hardened runtime, and disables App Sandbox because it installs a session event tap. The macOS 26 SDK compiles the availability-guarded glass view; older macOS versions use the fallback appearance.
 
-To build a Release copy, sign it with the configured Developer ID identity, back up the currently installed app, replace it in `/Applications`, and launch the new version:
+To build a local Release copy, sign it with Developer ID, hardened runtime, and a secure timestamp, back up the currently installed app, replace it in `/Applications`, and launch the new version:
 
 ```sh
 ./install.sh
@@ -29,7 +30,9 @@ To build a Release copy, sign it with the configured Developer ID identity, back
 
 Every replaced version is preserved in `~/Library/Application Support/App Switchy/Backups/`. If installation fails after replacement starts, the script automatically restores the previous copy.
 
-The Apple-issued signing identity keeps the app's designated requirement stable across local rebuilds so the Accessibility grant remains attached.
+The installer verifies the signature and hardened-runtime flag before replacement and again after installation. It uses `Developer ID Application: ERIK ELYAGER (5B5828RKLU)` by default; set `APP_SWITCHY_SIGNING_IDENTITY` to use another Developer ID Application identity. Secure timestamping needs network access. The local installer does not notarize; use the distribution workflow below for an app you intend to share.
+
+Keep the signing identity and bundle identifier stable across local rebuilds to preserve the app's designated requirement and its association with Accessibility permission.
 
 For a local unsigned compiler check:
 
@@ -39,6 +42,7 @@ xcodebuild \
   -scheme AppSwitchy \
   -configuration Debug \
   -derivedDataPath /tmp/app-switchy-derived \
+  -jobs 1 \
   CODE_SIGNING_ALLOWED=NO \
   build
 ```
@@ -57,24 +61,73 @@ xcodebuild test \
   -scheme AppSwitchy \
   -configuration Debug \
   -derivedDataPath /tmp/app-switchy-derived \
+  -jobs 1 \
   CODE_SIGNING_ALLOWED=NO \
   -destination 'platform=macOS'
 ```
 
-The unit suite covers filtering, multi-display intersection, MRU ordering, forward and reverse selection, cancellation, commit/reset, app termination, configured shortcut events, key-up suppression, and modifier-release commit.
+The regression suite covers window filtering and grouping, resolving each eligible window owner once, MRU ordering, stable gesture snapshots, activation failures, cancellation and late events, app termination, native shortcut remapping, both key-release orders, repeat timing, event-delivery order, crowded labels, shortcut migration, permission states, and pending login approval.
+
+The Xcode test host uses a separate randomly named `UserDefaults` suite and skips startup services, so tests do not alter normal shortcut preferences, register global shortcuts, open Settings, or record desktop application history. App/permission dependencies used by individual tests are injected or isolated; these checks do not change macOS privacy grants or login-item registration.
+
+Run the signing-validation fixtures independently:
+
+```sh
+./scripts/test-signing.sh
+```
+
+These fixtures replace `codesign` with a process-local stub and check acceptance and rejection of signatures, authority, runtime flags, and timestamps. They never sign, install, or upload an app. CI runs them before the Swift tests.
+
+GitHub Actions runs these tests on macOS 15 with Xcode 26.3 and retains the `.xcresult` bundle and build log for 14 days. The workflow selects Xcode explicitly because the [macOS 15 runner](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md) also includes older Xcode versions. A passing unit suite does not establish that native Spaces, accessibility, pointer interaction, or keyboard interception work correctly; use the live checklist below.
+
+## Live verification
+
+Run this checklist against the newly built app, recording the macOS version, display arrangement, chosen shortcut, and observed result. Do not mark a behavior verified from unit tests alone.
+
+- **Keyboard and recovery:** Try forward/reverse cycling, holding both keys, each key-release order, Escape, pointer selection, and click activation. Verify Option-Tab still opens the native switcher. Repeat with each configured shortcut, then test recovery after Accessibility permission changes or keyboard interception becomes unavailable.
+- **Spaces:** Put normal windows on two Spaces and confirm only apps with visible windows on the current Space appear. Include minimized and hidden windows, an app assigned to all desktops, and a fullscreen Space.
+- **Multiple displays:** Test both scope settings with displays arranged side by side and vertically. Move the pointer between displays before opening the panel; disconnect a secondary display while the panel is open.
+- **Crowding and accessibility:** Open enough eligible apps to exceed the panel width on a small display. Ensure every candidate remains reachable and the selection is visible. Check long names, VoiceOver announcements, keyboard-only use, Increase Contrast, and Reduce Motion.
+- **Lifecycle:** Close or quit the selected app during switching, retry interception after a failure, and verify launch-at-login behavior including the state that requires approval in System Settings.
+
+## Measuring switching performance
+
+Open Instruments with a Points of Interest recording and filter to subsystem `com.elyager.AppSwitchy`, category `Switching`. `OpenSwitcher` measures discovery through showing the panel; nested `DiscoverWindows` measures window enumeration and grouping. Record repeated gestures under the same window count, display arrangement, and Spaces configuration. Compare the median and slowest samples, and retain the trace with the build revision. The interval ends after requesting the panel be shown; it does not measure the first rendered frame.
+
+Read diagnostic messages while reproducing a problem:
+
+```sh
+log stream --level debug --predicate 'subsystem == "com.elyager.AppSwitchy"'
+```
+
+A command-line benchmark of `DiscoverWindows` can establish enumeration cost, but it does not verify perceived opening speed. Verify the actual gesture in the live UI before claiming that switching is faster.
 
 ## Direct distribution
 
-Before archiving, select the Developer ID team in Xcode and keep the bundle identifier `com.elyager.AppSwitchy` stable so macOS privacy grants remain associated with the installed app.
-
-Create and export a Developer ID archive, then notarize the exported app or ZIP with a Keychain profile:
+The release script requires Xcode, a Developer ID Application certificate with its private key, network access, and existing `asc` or `notarytool` credentials. By default it checks the named `notarytool` profile first, then uses the active `asc` credentials if available. An existing working `asc` profile does not require creating `APP_SWITCHY_NOTARY`. To use the `notarytool` route, configure its Keychain profile interactively once; credentials are not stored in this repository:
 
 ```sh
-xcrun notarytool submit AppSwitchy.zip --keychain-profile APP_SWITCHY_NOTARY --wait
-xcrun stapler staple "App Switchy.app"
-xcrun stapler validate "App Switchy.app"
-codesign --verify --deep --strict --verbose=2 "App Switchy.app"
-spctl --assess --type execute --verbose=2 "App Switchy.app"
+xcrun notarytool store-credentials APP_SWITCHY_NOTARY
 ```
 
-Notarization requires an Apple Developer account, a Developer ID Application certificate, and locally configured notary credentials; those are intentionally not stored in the repository.
+Create a verified release:
+
+```sh
+./scripts/release.sh
+```
+
+The script validates the selected credentials with Apple, runs the unit tests, builds both `arm64` and `x86_64`, and signs with hardened runtime and a secure timestamp. It notarizes and staples the app, packages it with an Applications shortcut, then signs, notarizes, and staples the DMG. It verifies the DMG checksum, Gatekeeper acceptance, and the signature, ticket, and architectures of the app mounted read-only from the final package.
+
+Only after every check succeeds does it atomically replace `dist/App-Switchy-<version>.dmg`. A failed or rejected notarization leaves the existing DMG untouched. Test results, build logs, notarization responses, and the final SHA-256 are retained in an ignored `dist/release-report.*` directory. Temporary build and packaging files are removed after the run.
+
+Optional environment settings:
+
+| Variable | Default |
+| --- | --- |
+| `APP_SWITCHY_SIGNING_IDENTITY` | `Developer ID Application: ERIK ELYAGER (5B5828RKLU)` |
+| `APP_SWITCHY_NOTARY_BACKEND` | `auto` (`asc` and `notarytool` can be selected explicitly) |
+| `APP_SWITCHY_ASC_PROFILE` | Active `asc` credentials/profile |
+| `APP_SWITCHY_NOTARY_PROFILE` | `APP_SWITCHY_NOTARY` |
+| `APP_SWITCHY_RELEASE_DIR` | `dist` inside this checkout |
+
+The release command uploads artifacts to Apple's notarization service. It does not install or launch the app, and it does not publish the DMG to a download host. Keep `com.elyager.AppSwitchy` stable; increment the marketing/build version in Xcode before a new public release. An older DMG already in `dist` is not validated by the presence of this script: only a completed release run establishes that its output passed these checks.
