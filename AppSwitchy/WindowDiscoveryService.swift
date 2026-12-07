@@ -84,16 +84,27 @@ final class WindowDiscoveryService: WindowDiscovering {
     private static func resolveCandidate(_ window: WindowSnapshot) -> AppCandidate? {
         guard let app = NSRunningApplication(processIdentifier: window.ownerPID),
               !app.isTerminated, app.activationPolicy == .regular else { return nil }
-        let fallbackIcon = NSImage(systemSymbolName: "app", accessibilityDescription: "Application")
-            ?? NSImage(size: NSSize(width: 64, height: 64))
         return AppCandidate(
             id: RecentApplicationStore.identity(for: app),
             bundleIdentifier: app.bundleIdentifier,
             pid: window.ownerPID,
             name: app.localizedName ?? window.ownerName ?? app.bundleIdentifier ?? "Application",
-            icon: app.icon ?? fallbackIcon,
+            icon: icon(for: app),
             frontmostWindowRank: window.rank
         )
+    }
+
+    private static func icon(for app: NSRunningApplication) -> NSImage {
+        if let bundleURL = app.bundleURL, bundleURL.isFileURL,
+           bundleURL.pathExtension.lowercased() == "app",
+           FileManager.default.fileExists(atPath: bundleURL.path) {
+            // Ask macOS for the bundle's file icon so Finder customizations are included.
+            return NSWorkspace.shared.icon(forFile: bundleURL.path)
+        }
+
+        return app.icon
+            ?? NSImage(systemSymbolName: "app", accessibilityDescription: "Application")
+            ?? NSImage(size: NSSize(width: 64, height: 64))
     }
 
     private func boundsForEligibleDisplays(scope: DisplayScope, switcherScreen: NSScreen?) -> [CGRect] {
