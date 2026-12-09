@@ -78,6 +78,11 @@ enum CycleDirection: Equatable {
 }
 
 enum HoldRepeatTiming {
-    static let initialDelay = Duration.milliseconds(160)
-    static let interval = Duration.milliseconds(60)
+    static let defaultInitialDelayMs: Double = 160
+    static let defaultIntervalMs: Double = 100
+    static let initialDelayRange: ClosedRange<Double> = 50...500
+    static let intervalRange: ClosedRange<Double> = 30...300
+
+    static let initialDelay = Duration.milliseconds(Int(defaultInitialDelayMs))
+    static let interval = Duration.milliseconds(Int(defaultIntervalMs))
 }

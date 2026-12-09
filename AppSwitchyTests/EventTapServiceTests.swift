@@ -78,9 +78,54 @@ final class EventTapServiceTests: XCTestCase {
         service.stop()
     }
 
-    private func send(_ type: CGEventType, _ keyCode: CGKeyCode, _ flags: CGEventFlags, to service: EventTapService) {
+    func testOSAutorepeatKeyDownDoesNotTriggerExtraCycles() async throws {
+        let service = EventTapService(
+            readPhysicalFlags: { [] },
+            isPhysicalKeyDown: { _ in false },
+            repeatTiming: { (.seconds(10), .seconds(10)) }
+        )
+        let delegate = DelegateSpy()
+        service.delegate = delegate
+
+        send(.keyDown, 48, .maskCommand, isRepeat: false, to: service)
+        for _ in 0..<5 {
+            send(.keyDown, 48, .maskCommand, isRepeat: true, to: service)
+        }
+        send(.keyUp, 48, .maskCommand, to: service)
+        send(.flagsChanged, 55, [], to: service)
+
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(delegate.events, ["cycle", "commit"])
+        service.stop()
+    }
+
+    func testRepeatStopsWhenPhysicalKeyIsReleasedEvenIfKeyUpIsDelayed() async throws {
+        var keyDown = true
+        let service = EventTapService(
+            readPhysicalFlags: { [] },
+            isPhysicalKeyDown: { _ in keyDown },
+            repeatTiming: { (.milliseconds(20), .milliseconds(20)) }
+        )
+        let delegate = DelegateSpy()
+        service.delegate = delegate
+
+        send(.keyDown, 48, .maskCommand, to: service)
+        keyDown = false
+        try await Task.sleep(for: .milliseconds(70))
+        XCTAssertEqual(delegate.events, ["cycle"])
+        service.stop()
+    }
+
+    private func send(
+        _ type: CGEventType,
+        _ keyCode: CGKeyCode,
+        _ flags: CGEventFlags,
+        isRepeat: Bool = false,
+        to service: EventTapService
+    ) {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: type == .keyDown)!
         event.flags = flags
+        event.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
         _ = service.handle(type: type, event: event)
     }
 }

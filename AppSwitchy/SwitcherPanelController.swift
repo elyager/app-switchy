@@ -3,10 +3,14 @@ import SwiftUI
 
 private final class SwitcherPanel: NSPanel {
     var onCancel: () -> Void = {}
+    var onPointerMoved: (NSPoint) -> Void = { _ in }
     var isHoveringCandidate: () -> Bool = { false }
 
     override func sendEvent(_ event: NSEvent) {
         super.sendEvent(event)
+        if isVisible, event.type == .mouseMoved {
+            onPointerMoved(NSEvent.mouseLocation)
+        }
         // Hosting views can reset the cursor while dispatching mouse events.
         // Apply the tile cursor after that dispatch, including cursorUpdate.
         switch event.type {
@@ -61,9 +65,11 @@ final class SwitcherPanelController: SwitcherPresenting {
         panel.level = .popUpMenu
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
+        panel.onPointerMoved = { [weak model] location in
+            model?.handlePointerMoved(to: location)
+        }
         panel.isHoveringCandidate = { [weak model] in
-            guard let model, let id = model.hoveredCandidateID else { return false }
-            return model.candidates.contains { $0.id == id }
+            model?.shouldUsePointingHandCursor ?? false
         }
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.contentViewController = NSHostingController(rootView: SwitcherView(model: model))
@@ -82,6 +88,7 @@ final class SwitcherPanelController: SwitcherPresenting {
     @discardableResult
     func show(candidates: [AppCandidate], selectedIndex: Int, on screen: NSScreen?) -> Bool {
         guard let screen else { return false }
+        model.prepareForPresentation(pointerLocation: NSEvent.mouseLocation)
         model.candidates = candidates
         model.selectedIndex = selectedIndex
 
@@ -104,13 +111,12 @@ final class SwitcherPanelController: SwitcherPresenting {
     func update(candidates: [AppCandidate], selectedIndex: Int) {
         model.candidates = candidates
         model.selectedIndex = selectedIndex
+        model.suppressHoverUntilPointerMoves(from: NSEvent.mouseLocation)
     }
 
     func hide() {
-        model.hoveredCandidateID = nil
         NSCursor.arrow.set()
         panel.orderOut(nil)
-        model.candidates = []
-        model.selectedIndex = 0
+        model.resetPresentation()
     }
 }

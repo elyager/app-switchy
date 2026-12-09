@@ -102,6 +102,49 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Hold-to-repeat timing") {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Initial delay")
+                        Spacer()
+                        Text("\(Int(preferences.holdRepeatInitialDelayMs.rounded())) ms")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: $preferences.holdRepeatInitialDelayMs,
+                        in: HoldRepeatTiming.initialDelayRange,
+                        step: 10
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Repeat interval")
+                        Spacer()
+                        Text("\(Int(preferences.holdRepeatIntervalMs.rounded())) ms")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: $preferences.holdRepeatIntervalMs,
+                        in: HoldRepeatTiming.intervalRange,
+                        step: 5
+                    )
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Reset Defaults") {
+                        preferences.resetHoldRepeatTiming()
+                    }
+                    .disabled(
+                        preferences.holdRepeatInitialDelayMs == HoldRepeatTiming.defaultInitialDelayMs
+                            && preferences.holdRepeatIntervalMs == HoldRepeatTiming.defaultIntervalMs
+                    )
+                }
+            }
+
             if let error = model.permissions.lastError {
                 Section {
                     Text(error)
@@ -111,7 +154,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 470)
+        .frame(width: 500, height: 610)
         .onAppear {
             model.isVisible = true
             model.permissions.refresh()
@@ -124,13 +167,17 @@ struct SettingsView: View {
                 model.retryEventTap()
             }
         }
-        .task(id: model.isVisible) {
-            guard model.isVisible else { return }
-            while !Task.isCancelled {
+        .task(id: shouldPollPermissions) {
+            guard shouldPollPermissions else { return }
+            while !Task.isCancelled, shouldPollPermissions {
                 try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, model.isVisible else { return }
+                guard !Task.isCancelled, shouldPollPermissions else { return }
                 model.permissions.refresh()
             }
         }
+    }
+
+    private var shouldPollPermissions: Bool {
+        model.isVisible && (!model.permissions.accessibilityTrusted || model.permissions.launchAtLoginNeedsApproval)
     }
 }

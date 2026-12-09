@@ -79,6 +79,29 @@ final class AppPreferencesTests: XCTestCase {
         }
     }
 
+    func testHoldRepeatTimingPersistsClampsAndResets() {
+        withDefaults { defaults in
+            let preferences = AppPreferences(defaults: defaults)
+            XCTAssertEqual(preferences.holdRepeatInitialDelayMs, HoldRepeatTiming.defaultInitialDelayMs)
+            XCTAssertEqual(preferences.holdRepeatIntervalMs, HoldRepeatTiming.defaultIntervalMs)
+
+            preferences.holdRepeatInitialDelayMs = 999
+            preferences.holdRepeatIntervalMs = 1
+            XCTAssertEqual(preferences.holdRepeatInitialDelayMs, HoldRepeatTiming.initialDelayRange.upperBound)
+            XCTAssertEqual(preferences.holdRepeatIntervalMs, HoldRepeatTiming.intervalRange.lowerBound)
+
+            preferences.holdRepeatInitialDelayMs = 240
+            preferences.holdRepeatIntervalMs = 125
+            let reloaded = AppPreferences(defaults: defaults)
+            XCTAssertEqual(reloaded.holdRepeatInitialDelayMs, 240)
+            XCTAssertEqual(reloaded.holdRepeatIntervalMs, 125)
+
+            reloaded.resetHoldRepeatTiming()
+            XCTAssertEqual(reloaded.holdRepeatInitialDelayMs, HoldRepeatTiming.defaultInitialDelayMs)
+            XCTAssertEqual(reloaded.holdRepeatIntervalMs, HoldRepeatTiming.defaultIntervalMs)
+        }
+    }
+
     private func withDefaults(_ body: (UserDefaults) -> Void) {
         let suiteName = "AppPreferencesTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

@@ -32,16 +32,25 @@ final class EventTapService {
     private var source: CFRunLoopSource?
     private var interpreter = KeyboardGestureInterpreter()
     private var nativeRemapper = NativeShortcutRemapper()
-    private let repeatScheduler = ShortcutRepeatScheduler()
+    private let repeatScheduler: ShortcutRepeatScheduler
     private var pendingDeliveries: [Delivery] = []
     private var deliveryTask: Task<Void, Never>?
     private var deliveryGeneration = 0
     private var deliveringGestureID: UInt64?
     private let syntheticEventMarker: Int64 = 0x41535759
     private let readPhysicalFlags: () -> CGEventFlags
+    private let isPhysicalKeyDown: (CGKeyCode) -> Bool
 
-    init(readPhysicalFlags: @escaping () -> CGEventFlags = { CGEventSource.flagsState(.hidSystemState) }) {
+    init(
+        readPhysicalFlags: @escaping () -> CGEventFlags = { CGEventSource.flagsState(.hidSystemState) },
+        isPhysicalKeyDown: @escaping (CGKeyCode) -> Bool = { CGEventSource.keyState(.hidSystemState, key: $0) },
+        repeatTiming: @escaping () -> (initialDelay: Duration, interval: Duration) = {
+            (HoldRepeatTiming.initialDelay, HoldRepeatTiming.interval)
+        }
+    ) {
         self.readPhysicalFlags = readPhysicalFlags
+        self.isPhysicalKeyDown = isPhysicalKeyDown
+        self.repeatScheduler = ShortcutRepeatScheduler(timing: repeatTiming)
     }
 
     var isHealthy: Bool {
@@ -153,11 +162,26 @@ final class EventTapService {
             repeatScheduler.stop()
             return Unmanaged.passUnretained(event)
         case .cycle(let direction):
-            let gestureID = interpreter.gestureID
-            repeatScheduler.start(direction) { [weak self] direction in
-                self?.enqueue(.cycle(direction, gestureID))
+            if inputType == .flagsChanged {
+                repeatScheduler.updateDirection(direction)
+                return Unmanaged.passUnretained(event)
             }
-            return inputType == .flagsChanged ? Unmanaged.passUnretained(event) : nil
+            if input.isRepeat {
+                repeatScheduler.updateDirection(direction)
+                return nil
+            }
+            let gestureID = interpreter.gestureID
+            let activeKeyCode = input.keyCode
+            repeatScheduler.start(
+                direction,
+                shouldContinue: { [weak self] in
+                    self?.isPhysicalKeyDown(activeKeyCode) ?? false
+                },
+                perform: { [weak self] direction in
+                    self?.enqueue(.cycle(direction, gestureID))
+                }
+            )
+            return nil
         case .commit:
             repeatScheduler.stop()
             enqueue(.commit(interpreter.gestureID))

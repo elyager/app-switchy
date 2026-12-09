@@ -5,12 +5,14 @@ final class RecentApplicationStore {
     private let defaults: UserDefaults
     private let key: String
     private var identities: [String]
+    private var rankByIdentity: [String: Int] = [:]
     private var activationObserver: NSObjectProtocol?
 
     init(defaults: UserDefaults = .standard, key: String = "recentApplications") {
         self.defaults = defaults
         self.key = key
         identities = defaults.stringArray(forKey: key) ?? []
+        rebuildRankIndex()
     }
 
     func start() {
@@ -21,13 +23,15 @@ final class RecentApplicationStore {
             queue: .main
         ) { [weak self] notification in
             guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
-                    as? NSRunningApplication else { return }
+                    as? NSRunningApplication,
+                  app.activationPolicy == .regular else { return }
             MainActor.assumeIsolated {
                 self?.record(identity: Self.identity(for: app))
             }
         }
 
-        if let frontmost = NSWorkspace.shared.frontmostApplication {
+        if let frontmost = NSWorkspace.shared.frontmostApplication,
+           frontmost.activationPolicy == .regular {
             record(identity: Self.identity(for: frontmost))
         }
     }
@@ -44,16 +48,27 @@ final class RecentApplicationStore {
     }
 
     func record(identity: String) {
+        if identities.first == identity {
+            return
+        }
         identities.removeAll { $0 == identity }
         identities.insert(identity, at: 0)
         if identities.count > 50 {
             identities.removeLast(identities.count - 50)
         }
+        rebuildRankIndex()
         defaults.set(identities, forKey: key)
     }
 
     func rank(for identity: String) -> Int {
-        identities.firstIndex(of: identity) ?? Int.max
+        rankByIdentity[identity] ?? Int.max
+    }
+
+    private func rebuildRankIndex() {
+        rankByIdentity.removeAll(keepingCapacity: true)
+        for (index, id) in identities.enumerated() where rankByIdentity[id] == nil {
+            rankByIdentity[id] = index
+        }
     }
 
     static func identity(for application: NSRunningApplication) -> String {

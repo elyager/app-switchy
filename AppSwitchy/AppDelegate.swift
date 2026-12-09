@@ -13,8 +13,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private lazy var discoveryService = WindowDiscoveryService(recentStore: recentStore)
     private let activationService = ActivationService()
     private lazy var panelController = SwitcherPanelController()
-    private let eventTapService = EventTapService()
-    private let globalHotKeyService = GlobalHotKeyService()
+    private lazy var eventTapService = EventTapService(repeatTiming: { [weak self] in
+        self?.preferences.holdRepeatTiming ?? (HoldRepeatTiming.initialDelay, HoldRepeatTiming.interval)
+    })
+    private lazy var globalHotKeyService = GlobalHotKeyService(repeatTiming: { [weak self] in
+        self?.preferences.holdRepeatTiming ?? (HoldRepeatTiming.initialDelay, HoldRepeatTiming.interval)
+    })
 
     private lazy var coordinator = SwitcherCoordinator(
         discovery: discoveryService,

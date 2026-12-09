@@ -63,7 +63,7 @@ final class GlobalHotKeyService {
 
     private let registrar: any GlobalHotKeyRegistering
     private let keyIsPressed: (CGKeyCode) -> Bool
-    private let repeatScheduler = ShortcutRepeatScheduler()
+    private let repeatScheduler: ShortcutRepeatScheduler
     private var releaseTask: Task<Void, Never>?
     private var registeredShortcut: FallbackShortcut?
     private var gestureIsActive = false
@@ -71,10 +71,14 @@ final class GlobalHotKeyService {
 
     init(
         registrar: any GlobalHotKeyRegistering = CarbonHotKeyRegistrar(),
-        keyIsPressed: @escaping (CGKeyCode) -> Bool = { CGEventSource.keyState(.combinedSessionState, key: $0) }
+        keyIsPressed: @escaping (CGKeyCode) -> Bool = { CGEventSource.keyState(.combinedSessionState, key: $0) },
+        repeatTiming: @escaping () -> (initialDelay: Duration, interval: Duration) = {
+            (HoldRepeatTiming.initialDelay, HoldRepeatTiming.interval)
+        }
     ) {
         self.registrar = registrar
         self.keyIsPressed = keyIsPressed
+        self.repeatScheduler = ShortcutRepeatScheduler(timing: repeatTiming)
     }
 
     /// Registration is atomic: either both directions work or neither remains installed.
@@ -121,13 +125,19 @@ final class GlobalHotKeyService {
     }
 
     func pressed(_ direction: CycleDirection) {
-        guard registeredShortcut != nil, !isDraining else { return }
+        guard let shortcut = registeredShortcut, !isDraining else { return }
         releaseTask?.cancel()
         releaseTask = nil
         gestureIsActive = true
-        repeatScheduler.start(direction) { [weak self] direction in
-            self?.delegate?.globalHotKeyWasPressed(direction)
-        }
+        repeatScheduler.start(
+            direction,
+            shouldContinue: { [weak self] in
+                self?.keyIsPressed(shortcut.keyCode) ?? false
+            },
+            perform: { [weak self] direction in
+                self?.delegate?.globalHotKeyWasPressed(direction)
+            }
+        )
     }
 
     func released() {

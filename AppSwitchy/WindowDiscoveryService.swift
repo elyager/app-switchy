@@ -94,12 +94,25 @@ final class WindowDiscoveryService: WindowDiscovering {
         )
     }
 
+    private static var iconCache: [String: NSImage] = [:]
+    private static let maxCachedIcons = 128
+
     private static func icon(for app: NSRunningApplication) -> NSImage {
         if let bundleURL = app.bundleURL, bundleURL.isFileURL,
-           bundleURL.pathExtension.lowercased() == "app",
-           FileManager.default.fileExists(atPath: bundleURL.path) {
-            // Ask macOS for the bundle's file icon so Finder customizations are included.
-            return NSWorkspace.shared.icon(forFile: bundleURL.path)
+           bundleURL.pathExtension.lowercased() == "app" {
+            let path = bundleURL.path
+            if let cached = iconCache[path] {
+                return cached
+            }
+            if FileManager.default.fileExists(atPath: path) {
+                // Ask macOS for the bundle's file icon so Finder customizations are included.
+                let icon = NSWorkspace.shared.icon(forFile: path)
+                if iconCache.count >= maxCachedIcons {
+                    iconCache.removeAll(keepingCapacity: true)
+                }
+                iconCache[path] = icon
+                return icon
+            }
         }
 
         return app.icon

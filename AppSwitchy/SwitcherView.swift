@@ -4,14 +4,85 @@ import SwiftUI
 @MainActor
 @Observable
 final class SwitcherViewModel {
+    static let hoverActivationMovementThreshold: CGFloat = 3
+
     var candidates: [AppCandidate] = []
     var selectedIndex = 0
     var hoveredCandidateID: String?
     var onHoverCandidate: (String) -> Void = { _ in }
     var onActivateCandidate: (String) -> Void = { _ in }
 
+    @ObservationIgnored private var initialPointerLocation: NSPoint?
+    @ObservationIgnored private var hasPointerMovedSincePresentation = false
+    @ObservationIgnored private var isHandlingHoverSelection = false
+
     var selectedCandidate: AppCandidate? {
         candidates.indices.contains(selectedIndex) ? candidates[selectedIndex] : nil
+    }
+
+    var shouldUsePointingHandCursor: Bool {
+        guard hasPointerMovedSincePresentation,
+              let id = hoveredCandidateID else { return false }
+        return candidates.contains { $0.id == id }
+    }
+
+    func prepareForPresentation(pointerLocation: NSPoint) {
+        hoveredCandidateID = nil
+        initialPointerLocation = pointerLocation
+        hasPointerMovedSincePresentation = false
+    }
+
+    func suppressHoverUntilPointerMoves(from pointerLocation: NSPoint) {
+        guard !isHandlingHoverSelection else { return }
+        initialPointerLocation = pointerLocation
+        hasPointerMovedSincePresentation = false
+    }
+
+    func resetPresentation() {
+        hoveredCandidateID = nil
+        initialPointerLocation = nil
+        hasPointerMovedSincePresentation = false
+        isHandlingHoverSelection = false
+        candidates = []
+        selectedIndex = 0
+    }
+
+    @discardableResult
+    func handlePointerMoved(to location: NSPoint) -> Bool {
+        guard !hasPointerMovedSincePresentation,
+              pointerMovedEnough(to: location) else { return false }
+        hasPointerMovedSincePresentation = true
+        if let hoveredCandidateID,
+           candidates.contains(where: { $0.id == hoveredCandidateID }) {
+            deliverHoverSelection(hoveredCandidateID)
+        }
+        return true
+    }
+
+    func handleHoverChange(candidateID: String, isHovering: Bool, pointerLocation: NSPoint) {
+        if isHovering {
+            hoveredCandidateID = candidateID
+            if !hasPointerMovedSincePresentation, pointerMovedEnough(to: pointerLocation) {
+                hasPointerMovedSincePresentation = true
+            }
+            if hasPointerMovedSincePresentation {
+                deliverHoverSelection(candidateID)
+            }
+        } else if hoveredCandidateID == candidateID {
+            hoveredCandidateID = nil
+        }
+    }
+
+    private func deliverHoverSelection(_ candidateID: String) {
+        isHandlingHoverSelection = true
+        defer { isHandlingHoverSelection = false }
+        onHoverCandidate(candidateID)
+    }
+
+    private func pointerMovedEnough(to location: NSPoint) -> Bool {
+        guard let initialPointerLocation else { return true }
+        return hypot(location.x - initialPointerLocation.x, location.y - initialPointerLocation.y)
+            >= Self.hoverActivationMovementThreshold
     }
 }
 
@@ -44,14 +115,12 @@ struct SwitcherView: View {
                             RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
                         )
                         .onHover { isHovering in
-                            if isHovering {
-                                model.hoveredCandidateID = candidateID
-                                model.onHoverCandidate(candidateID)
-                                NSCursor.pointingHand.set()
-                            } else if model.hoveredCandidateID == candidateID {
-                                model.hoveredCandidateID = nil
-                                NSCursor.arrow.set()
-                            }
+                            model.handleHoverChange(
+                                candidateID: candidateID,
+                                isHovering: isHovering,
+                                pointerLocation: NSEvent.mouseLocation
+                            )
+                            (model.shouldUsePointingHandCursor ? NSCursor.pointingHand : NSCursor.arrow).set()
                         }
                         .onTapGesture {
                             model.onActivateCandidate(candidateID)
@@ -130,15 +199,12 @@ struct SwitcherView: View {
         .frame(width: layout.itemWidth)
         .frame(minHeight: showsInlineLabel ? nil : 44)
         .background {
-            if selected {
-                TahoeGlassSurface(
-                    cornerRadius: layout.tileCornerRadius,
-                    tintColor: NSColor.controlAccentColor.withAlphaComponent(contrast == .increased ? 0.35 : 0.22)
+            RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
+                .fill(
+                    selected
+                        ? Color(nsColor: .controlAccentColor).opacity(contrast == .increased ? 0.35 : 0.24)
+                        : .white.opacity(0.035)
                 )
-            } else {
-                RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
-                    .fill(.white.opacity(0.035))
-            }
         }
         .overlay {
             if selected {
@@ -199,14 +265,28 @@ private struct PlatformGlassSurface: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         if #available(macOS 26.0, *), let glassView = nsView as? NSGlassEffectView {
-            glassView.cornerRadius = cornerRadius
-            glassView.tintColor = tintColor
-            glassView.style = .regular
+            if glassView.cornerRadius != cornerRadius {
+                glassView.cornerRadius = cornerRadius
+            }
+            if glassView.tintColor != tintColor {
+                glassView.tintColor = tintColor
+            }
+            if glassView.style != .regular {
+                glassView.style = .regular
+            }
         } else if let effectView = nsView as? NSVisualEffectView {
-            effectView.material = .hudWindow
-            effectView.blendingMode = .behindWindow
-            effectView.state = .active
-            effectView.layer?.cornerRadius = cornerRadius
+            if effectView.material != .hudWindow {
+                effectView.material = .hudWindow
+            }
+            if effectView.blendingMode != .behindWindow {
+                effectView.blendingMode = .behindWindow
+            }
+            if effectView.state != .active {
+                effectView.state = .active
+            }
+            if effectView.layer?.cornerRadius != cornerRadius {
+                effectView.layer?.cornerRadius = cornerRadius
+            }
         }
     }
 

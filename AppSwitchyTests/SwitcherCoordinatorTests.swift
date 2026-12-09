@@ -168,6 +168,112 @@ final class SwitcherCoordinatorTests: XCTestCase {
 }
 
 @MainActor
+final class SwitcherViewModelTests: XCTestCase {
+    func testInitialHoverUnderStationaryPointerDoesNotChangeSelection() {
+        let model = SwitcherViewModel()
+        var hovered: [String] = []
+        model.onHoverCandidate = { hovered.append($0) }
+        model.candidates = [
+            makeCandidate("one", pid: 100),
+            makeCandidate("two", pid: 101),
+            makeCandidate("three", pid: 102),
+            makeCandidate("four", pid: 103)
+        ]
+        model.selectedIndex = 1
+
+        let start = NSPoint(x: 500, y: 400)
+        model.prepareForPresentation(pointerLocation: start)
+        model.handleHoverChange(candidateID: "four", isHovering: true, pointerLocation: start)
+
+        XCTAssertTrue(hovered.isEmpty)
+        XCTAssertFalse(model.shouldUsePointingHandCursor)
+
+        // Small sub-threshold jitter should still not hijack selection.
+        XCTAssertFalse(model.handlePointerMoved(to: NSPoint(x: 501, y: 401)))
+        XCTAssertTrue(hovered.isEmpty)
+
+        // Intentional pointer movement engages hover selection on the hovered tile once.
+        XCTAssertTrue(model.handlePointerMoved(to: NSPoint(x: 505, y: 400)))
+        XCTAssertEqual(hovered, ["four"])
+        XCTAssertTrue(model.shouldUsePointingHandCursor)
+
+        // Further movement inside the same tile does not spam selection.
+        XCTAssertFalse(model.handlePointerMoved(to: NSPoint(x: 510, y: 400)))
+        XCTAssertEqual(hovered, ["four"])
+    }
+
+    func testPointerEnteringFromOutsidePanelSelectsCandidateImmediately() {
+        let model = SwitcherViewModel()
+        var hovered: [String] = []
+        model.onHoverCandidate = { hovered.append($0) }
+        model.candidates = [
+            makeCandidate("one", pid: 100),
+            makeCandidate("two", pid: 101),
+            makeCandidate("three", pid: 102)
+        ]
+
+        model.prepareForPresentation(pointerLocation: NSPoint(x: 100, y: 100))
+        model.handleHoverChange(candidateID: "three", isHovering: true, pointerLocation: NSPoint(x: 450, y: 400))
+
+        XCTAssertEqual(hovered, ["three"])
+        XCTAssertTrue(model.shouldUsePointingHandCursor)
+    }
+
+    func testResetPresentationReenablesStationaryHoverGuardOnNextShow() {
+        let model = SwitcherViewModel()
+        var hovered: [String] = []
+        model.onHoverCandidate = { hovered.append($0) }
+        model.candidates = [
+            makeCandidate("one", pid: 100),
+            makeCandidate("two", pid: 101)
+        ]
+
+        let point = NSPoint(x: 300, y: 300)
+        model.prepareForPresentation(pointerLocation: point)
+        model.handleHoverChange(candidateID: "two", isHovering: true, pointerLocation: NSPoint(x: 320, y: 300))
+        XCTAssertEqual(hovered, ["two"])
+
+        model.resetPresentation()
+        model.candidates = [
+            makeCandidate("one", pid: 100),
+            makeCandidate("two", pid: 101)
+        ]
+        model.prepareForPresentation(pointerLocation: point)
+        model.handleHoverChange(candidateID: "two", isHovering: true, pointerLocation: point)
+
+        XCTAssertEqual(hovered, ["two"])
+        XCTAssertFalse(model.shouldUsePointingHandCursor)
+    }
+
+    func testKeyboardCycleRearmsHoverGuardSoStationaryCursorCannotHijackSelection() {
+        let model = SwitcherViewModel()
+        var hovered: [String] = []
+        model.onHoverCandidate = { hovered.append($0) }
+        model.candidates = [
+            makeCandidate("one", pid: 100),
+            makeCandidate("two", pid: 101),
+            makeCandidate("three", pid: 102),
+            makeCandidate("four", pid: 103)
+        ]
+
+        model.prepareForPresentation(pointerLocation: NSPoint(x: 100, y: 100))
+        let tileFourPoint = NSPoint(x: 450, y: 400)
+        model.handleHoverChange(candidateID: "four", isHovering: true, pointerLocation: tileFourPoint)
+        XCTAssertEqual(hovered, ["four"])
+
+        // Keyboard cycle updates selection and re-arms hover guard at current cursor position.
+        model.suppressHoverUntilPointerMoves(from: tileFourPoint)
+        model.handleHoverChange(candidateID: "four", isHovering: true, pointerLocation: tileFourPoint)
+        XCTAssertEqual(hovered, ["four"])
+        XCTAssertFalse(model.shouldUsePointingHandCursor)
+
+        // Deliberate movement re-enables hover selection.
+        XCTAssertTrue(model.handlePointerMoved(to: NSPoint(x: 455, y: 400)))
+        XCTAssertEqual(hovered, ["four", "four"])
+    }
+}
+
+@MainActor
 private func makeCandidate(_ id: String, pid: pid_t) -> AppCandidate {
     AppCandidate(id: id, bundleIdentifier: id, pid: pid, name: id,
                  icon: NSImage(size: NSSize(width: 32, height: 32)), frontmostWindowRank: 0)
