@@ -85,11 +85,10 @@ final class SwitcherPanelController: SwitcherPresenting {
         model.candidates = candidates
         model.selectedIndex = selectedIndex
 
-        let width = SwitcherLayout.panelWidth(
+        let size = SwitcherLayout.panelSize(
             candidateCount: candidates.count,
             displayWidth: screen.visibleFrame.width
         )
-        let size = NSSize(width: width, height: SwitcherLayout.panelHeight)
         let origin = NSPoint(
             x: screen.frame.midX - size.width / 2,
             y: screen.frame.midY - size.height / 2

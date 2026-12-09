@@ -28,10 +28,9 @@ struct SwitcherView: View {
                 candidateCount: model.candidates.count,
                 containerWidth: proxy.size.width
             )
-            let itemScale = layout.itemScale
 
             VStack(spacing: 8) {
-                HStack(spacing: SwitcherLayout.itemSpacing * itemScale) {
+                HStack(spacing: layout.itemSpacing) {
                     ForEach(Array(model.candidates.enumerated()), id: \.element.id) { index, candidate in
                         let candidateID = candidate.id
                         let isSelected = index == model.selectedIndex
@@ -39,11 +38,10 @@ struct SwitcherView: View {
                         candidateView(
                             candidate,
                             selected: isSelected,
-                            scale: itemScale,
-                            showsInlineLabel: !layout.showsSelectedLabel
+                            layout: layout
                         )
                         .contentShape(
-                            RoundedRectangle(cornerRadius: 18 * itemScale, style: .continuous)
+                            RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
                         )
                         .onHover { isHovering in
                             if isHovering {
@@ -72,7 +70,7 @@ struct SwitcherView: View {
                 }
             }
             .padding(.horizontal, SwitcherLayout.horizontalPadding)
-            .padding(.vertical, 16)
+            .padding(.vertical, SwitcherLayout.verticalPadding)
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .background {
@@ -101,21 +99,22 @@ struct SwitcherView: View {
     private func candidateView(
         _ candidate: AppCandidate,
         selected: Bool,
-        scale: CGFloat,
-        showsInlineLabel: Bool
+        layout: SwitcherLayout
     ) -> some View {
-        VStack(spacing: 7 * scale) {
+        let showsInlineLabel = !layout.showsSelectedLabel
+
+        return VStack(spacing: layout.iconLabelSpacing) {
             Image(nsImage: candidate.icon)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 68 * scale, height: 68 * scale)
+                .frame(width: layout.iconSize, height: layout.iconSize)
                 .shadow(color: .black.opacity(selected ? 0.24 : 0.16), radius: 5, y: 2)
 
             if showsInlineLabel {
                 Text(candidate.name)
                     .font(
                         .system(
-                            size: SwitcherLayout.inlineLabelSize * scale,
+                            size: layout.inlineLabelSize,
                             weight: selected ? .semibold : .medium,
                             design: .rounded
                         )
@@ -123,27 +122,27 @@ struct SwitcherView: View {
                     .foregroundStyle(selected ? .primary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .frame(width: 96 * scale)
+                    .frame(width: layout.inlineLabelWidth)
             }
         }
-        .padding(.vertical, 10 * scale)
-        .padding(.horizontal, 6 * scale)
-        .frame(width: SwitcherLayout.itemWidth * scale)
+        .padding(.vertical, layout.tileVerticalPadding)
+        .padding(.horizontal, layout.tileHorizontalPadding)
+        .frame(width: layout.itemWidth)
         .frame(minHeight: showsInlineLabel ? nil : 44)
         .background {
             if selected {
                 TahoeGlassSurface(
-                    cornerRadius: 18 * scale,
+                    cornerRadius: layout.tileCornerRadius,
                     tintColor: NSColor.controlAccentColor.withAlphaComponent(contrast == .increased ? 0.35 : 0.22)
                 )
             } else {
-                RoundedRectangle(cornerRadius: 18 * scale, style: .continuous)
+                RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
                     .fill(.white.opacity(0.035))
             }
         }
         .overlay {
             if selected {
-                RoundedRectangle(cornerRadius: 18 * scale, style: .continuous)
+                RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
                     .strokeBorder(
                         contrast == .increased ? Color.primary : .white.opacity(0.28),
                         lineWidth: contrast == .increased ? 2 : 1
