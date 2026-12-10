@@ -6,13 +6,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let preferences: AppPreferences
     private let isTestHost: Bool
     let permissions = PermissionService()
+    let updates = UpdateService()
 
-    lazy var settingsModel = SettingsViewModel(preferences: preferences, permissions: permissions)
+    lazy var settingsModel = SettingsViewModel(preferences: preferences, permissions: permissions, updates: updates)
 
     private lazy var recentStore = RecentApplicationStore()
-    private lazy var discoveryService = WindowDiscoveryService(recentStore: recentStore)
+    private let dockBadgeService = DockBadgeService()
+    private let windowMenuService = WindowMenuService()
+    private lazy var discoveryService = WindowDiscoveryService(
+        recentStore: recentStore,
+        badgeProvider: dockBadgeService
+    )
     private let activationService = ActivationService()
-    private lazy var panelController = SwitcherPanelController()
+    private lazy var panelController = SwitcherPanelController(preferences: preferences)
     private lazy var eventTapService = EventTapService(repeatTiming: { [weak self] in
         self?.preferences.holdRepeatTiming ?? (HoldRepeatTiming.initialDelay, HoldRepeatTiming.interval)
     })
@@ -24,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         discovery: discoveryService,
         activation: activationService,
         presentation: panelController,
+        windowListing: windowMenuService,
+        windowRaising: windowMenuService,
         currentApplicationID: {
             NSWorkspace.shared.frontmostApplication.map { RecentApplicationStore.identity(for: $0) }
         },
@@ -37,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private(set) var servicesStarted = false
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
+    private var onboardingWindow: NSWindow?
     private var terminationObserver: NSObjectProtocol?
 
     override init() {
@@ -52,6 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         settingsModel.retryEventTap = { [weak self] in
             self?.retryKeyboardServices()
+        }
+        settingsModel.showOnboarding = { [weak self] in
+            self?.openOnboarding()
         }
     }
 
@@ -69,6 +81,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             onActivate: { [weak self] candidateID in
                 self?.coordinator.activate(candidateID)
             },
+            onActivateWindow: { [weak self] windowID in
+                self?.coordinator.activateWindow(windowID)
+            },
             onCancel: { [weak self] in
                 self?.coordinator.cancel()
             }
@@ -81,8 +96,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         eventTapService.start()
         observeApplicationTermination()
 
-        if !eventTapService.isHealthy {
+        if !preferences.hasCompletedOnboarding {
+            openOnboarding()
+        } else if !eventTapService.isHealthy {
             openSettings()
+        }
+
+        if preferences.automaticallyCheckForUpdates {
+            Task { [weak self] in
+                await self?.updates.checkForUpdates(userInitiated: false)
+            }
         }
     }
 
@@ -115,6 +138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let menu = NSMenu()
         menu.addItem(withTitle: "App Switchy Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        menu.addItem(withTitle: "Welcome Guide…", action: #selector(openOnboardingAction), keyEquivalent: "")
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
         menu.addItem(withTitle: "Retry Keyboard Shortcut", action: #selector(retryEventTap), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit App Switchy", action: #selector(quit), keyEquivalent: "q")
@@ -180,6 +205,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
+    private func openOnboarding() {
+        if onboardingWindow == nil {
+            let rootView = OnboardingView(
+                permissions: permissions,
+                shortcutTitle: preferences.fallbackShortcut.title,
+                onRetryEventTap: { [weak self] in
+                    self?.retryKeyboardServices()
+                },
+                onComplete: { [weak self] in
+                    self?.preferences.hasCompletedOnboarding = true
+                    self?.onboardingWindow?.close()
+                }
+            )
+            let controller = NSHostingController(rootView: rootView)
+            let window = NSWindow(contentViewController: controller)
+            window.title = "Welcome to App Switchy"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            onboardingWindow = window
+        }
+        NSApp.activate()
+        onboardingWindow?.makeKeyAndOrderFront(nil)
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let window = notification.object as? NSWindow, window === settingsWindow {
             settingsModel.isVisible = false
@@ -188,6 +238,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func openSettingsAction() {
         openSettings()
+    }
+
+    @objc private func openOnboardingAction() {
+        openOnboarding()
+    }
+
+    @objc private func checkForUpdatesAction() {
+        openSettings()
+        Task { [weak self] in
+            await self?.updates.checkForUpdates(userInitiated: true)
+        }
     }
 
     @objc private func retryEventTap() {
@@ -201,7 +262,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 extension AppDelegate: EventTapServiceDelegate {
     func eventTapDidTriggerCycle(_ direction: CycleDirection) {
-        coordinator.cycle(direction, scope: preferences.displayScope, screen: screenContainingPointer())
+        coordinator.cycle(
+            direction,
+            scope: preferences.displayScope,
+            screen: screenContainingPointer(),
+            includeMinimizedAndHidden: preferences.includeMinimizedAndHidden,
+            includeNotificationBadges: preferences.showNotificationBadges
+        )
+    }
+
+    func eventTapDidTypeFilterCharacter(_ character: Character) {
+        coordinator.appendFilterCharacter(character)
+    }
+
+    func eventTapDidBackspaceFilter() {
+        coordinator.backspaceFilter()
+    }
+
+    func eventTapDidNavigateSubmenu(_ direction: CycleDirection) {
+        coordinator.navigateSubmenu(direction, enabled: preferences.enableWindowSubmenu)
     }
 
     func eventTapDidRequestCommit() {
@@ -227,7 +306,13 @@ extension AppDelegate: EventTapServiceDelegate {
 
 extension AppDelegate: GlobalHotKeyServiceDelegate {
     func globalHotKeyWasPressed(_ direction: CycleDirection) {
-        coordinator.cycle(direction, scope: preferences.displayScope, screen: screenContainingPointer())
+        coordinator.cycle(
+            direction,
+            scope: preferences.displayScope,
+            screen: screenContainingPointer(),
+            includeMinimizedAndHidden: preferences.includeMinimizedAndHidden,
+            includeNotificationBadges: preferences.showNotificationBadges
+        )
     }
 
     func globalHotKeyWasReleased() {

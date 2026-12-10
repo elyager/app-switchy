@@ -11,12 +11,20 @@ struct KeyboardInput: Equatable {
     let keyCode: CGKeyCode
     let flags: CGEventFlags
     let isRepeat: Bool
+    let character: Character?
 
-    init(type: KeyboardInputType, keyCode: CGKeyCode, flags: CGEventFlags, isRepeat: Bool = false) {
+    init(
+        type: KeyboardInputType,
+        keyCode: CGKeyCode,
+        flags: CGEventFlags,
+        isRepeat: Bool = false,
+        character: Character? = nil
+    ) {
         self.type = type
         self.keyCode = keyCode
         self.flags = flags
         self.isRepeat = isRepeat
+        self.character = character
     }
 
     var shortcutFlags: CGEventFlags {
@@ -29,6 +37,10 @@ enum KeyboardGestureAction: Equatable {
     case suppress
     case stopCycling
     case cycle(CycleDirection)
+    case filterCharacter(Character)
+    case filterBackspace
+    case submenuDown
+    case submenuUp
     case commit
     case cancel
 }
@@ -90,6 +102,31 @@ struct KeyboardGestureInterpreter {
                 }
                 return .suppress
             }
+
+            if shortcutMatches {
+                switch input.keyCode {
+                case 123: // Left arrow
+                    guard !isDraining else { return .suppress }
+                    return input.type == .keyDown ? .cycle(.backward) : .suppress
+                case 124: // Right arrow
+                    guard !isDraining else { return .suppress }
+                    return input.type == .keyDown ? .cycle(.forward) : .suppress
+                case 125: // Down arrow
+                    guard !isDraining else { return .suppress }
+                    return input.type == .keyDown ? .submenuDown : .suppress
+                case 126: // Up arrow
+                    guard !isDraining else { return .suppress }
+                    return input.type == .keyDown ? .submenuUp : .suppress
+                case 51: // Backspace
+                    guard !isDraining else { return .suppress }
+                    return input.type == .keyDown ? .filterBackspace : .suppress
+                default:
+                    if let char = Self.filterCharacter(for: input) {
+                        guard !isDraining else { return .suppress }
+                        return input.type == .keyDown ? .filterCharacter(char) : .suppress
+                    }
+                }
+            }
             return .pass
         }
 
@@ -119,4 +156,18 @@ struct KeyboardGestureInterpreter {
         activeKeyIsDown = false
         isDraining = false
     }
+
+    private static func filterCharacter(for input: KeyboardInput) -> Character? {
+        if let provided = input.character, provided.isLetter {
+            return Character(provided.lowercased())
+        }
+        return ansiLetterMap[input.keyCode]
+    }
+
+    private static let ansiLetterMap: [CGKeyCode: Character] = [
+        0: "a", 11: "b", 8: "c", 2: "d", 14: "e", 3: "f", 5: "g", 4: "h",
+        34: "i", 38: "j", 40: "k", 37: "l", 46: "m", 45: "n", 31: "o", 35: "p",
+        12: "q", 15: "r", 1: "s", 17: "t", 32: "u", 9: "v", 13: "w", 7: "x",
+        16: "y", 6: "z"
+    ]
 }

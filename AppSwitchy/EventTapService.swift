@@ -3,9 +3,18 @@
 @MainActor
 protocol EventTapServiceDelegate: AnyObject {
     func eventTapDidTriggerCycle(_ direction: CycleDirection)
+    func eventTapDidTypeFilterCharacter(_ character: Character)
+    func eventTapDidBackspaceFilter()
+    func eventTapDidNavigateSubmenu(_ direction: CycleDirection)
     func eventTapDidRequestCommit()
     func eventTapDidRequestCancel()
     func eventTapHealthDidChange(_ healthy: Bool)
+}
+
+extension EventTapServiceDelegate {
+    func eventTapDidTypeFilterCharacter(_ character: Character) {}
+    func eventTapDidBackspaceFilter() {}
+    func eventTapDidNavigateSubmenu(_ direction: CycleDirection) {}
 }
 
 @MainActor
@@ -17,13 +26,23 @@ final class EventTapService {
 
     private enum Delivery {
         case cycle(CycleDirection, UInt64)
+        case filterCharacter(Character, UInt64)
+        case filterBackspace(UInt64)
+        case submenu(CycleDirection, UInt64)
         case commit(UInt64)
         case cancel(UInt64)
         case health(Bool, UInt64)
 
         var gestureID: UInt64 {
             switch self {
-            case .cycle(_, let id), .commit(let id), .cancel(let id), .health(_, let id): id
+            case .cycle(_, let id),
+                 .filterCharacter(_, let id),
+                 .filterBackspace(let id),
+                 .submenu(_, let id),
+                 .commit(let id),
+                 .cancel(let id),
+                 .health(_, let id):
+                id
             }
         }
     }
@@ -113,8 +132,10 @@ final class EventTapService {
         // in response to an earlier cancellation notification.
         pendingDeliveries.removeAll { delivery in
             switch delivery {
-            case .cycle, .commit: boundary.map { delivery.gestureID <= $0 } ?? true
-            case .cancel, .health: false
+            case .cycle, .filterCharacter, .filterBackspace, .submenu, .commit:
+                boundary.map { delivery.gestureID <= $0 } ?? true
+            case .cancel, .health:
+                false
             }
         }
     }
@@ -146,7 +167,8 @@ final class EventTapService {
             type: inputType,
             keyCode: CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)),
             flags: event.flags,
-            isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            character: inputType == .keyDown ? Self.unicodeCharacter(from: event) : nil
         )
         let remapping = nativeRemapper.handle(input)
         remapping.events.forEach(postSyntheticKey)
@@ -182,6 +204,22 @@ final class EventTapService {
                 }
             )
             return nil
+        case .filterCharacter(let character):
+            repeatScheduler.stop()
+            enqueue(.filterCharacter(character, interpreter.gestureID))
+            return nil
+        case .filterBackspace:
+            repeatScheduler.stop()
+            enqueue(.filterBackspace(interpreter.gestureID))
+            return nil
+        case .submenuDown:
+            repeatScheduler.stop()
+            enqueue(.submenu(.forward, interpreter.gestureID))
+            return nil
+        case .submenuUp:
+            repeatScheduler.stop()
+            enqueue(.submenu(.backward, interpreter.gestureID))
+            return nil
         case .commit:
             repeatScheduler.stop()
             enqueue(.commit(interpreter.gestureID))
@@ -206,6 +244,9 @@ final class EventTapService {
                 deliveringGestureID = delivery.gestureID
                 switch delivery {
                 case .cycle(let direction, _): delegate?.eventTapDidTriggerCycle(direction)
+                case .filterCharacter(let character, _): delegate?.eventTapDidTypeFilterCharacter(character)
+                case .filterBackspace: delegate?.eventTapDidBackspaceFilter()
+                case .submenu(let direction, _): delegate?.eventTapDidNavigateSubmenu(direction)
                 case .commit: delegate?.eventTapDidRequestCommit()
                 case .cancel: delegate?.eventTapDidRequestCancel()
                 case .health(let healthy, _): delegate?.eventTapHealthDidChange(healthy)
@@ -228,6 +269,15 @@ final class EventTapService {
         // keys to release (including unit tests and ordinary startup).
         let flags = nativeRemapper.hasSyntheticKeysDown ? readPhysicalFlags() : []
         nativeRemapper.reset(restoring: flags).forEach(postSyntheticKey)
+    }
+
+    private static func unicodeCharacter(from event: CGEvent) -> Character? {
+        var length = 0
+        var buffer = [UniChar](repeating: 0, count: 4)
+        event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
+        guard length > 0 else { return nil }
+        let string = String(utf16CodeUnits: buffer, count: length)
+        return string.first
     }
 
     private func postSyntheticKey(_ input: KeyboardInput) {

@@ -8,9 +8,17 @@ final class SwitcherViewModel {
 
     var candidates: [AppCandidate] = []
     var selectedIndex = 0
+    var filterQuery = ""
+    var expandedWindows: [AppWindowInfo] = []
+    var selectedWindowIndex: Int?
     var hoveredCandidateID: String?
+    var iconSizePreset: IconSizePreset = .medium
+    var labelDisplayMode: LabelDisplayMode = .automatic
+    var showWindowCountBadges = true
+    var showNotificationBadges = true
     var onHoverCandidate: (String) -> Void = { _ in }
     var onActivateCandidate: (String) -> Void = { _ in }
+    var onActivateWindow: (String) -> Void = { _ in }
 
     @ObservationIgnored private var initialPointerLocation: NSPoint?
     @ObservationIgnored private var hasPointerMovedSincePresentation = false
@@ -45,6 +53,9 @@ final class SwitcherViewModel {
         isHandlingHoverSelection = false
         candidates = []
         selectedIndex = 0
+        filterQuery = ""
+        expandedWindows = []
+        selectedWindowIndex = nil
     }
 
     @discardableResult
@@ -97,35 +108,50 @@ struct SwitcherView: View {
         GeometryReader { proxy in
             let layout = SwitcherLayout(
                 candidateCount: model.candidates.count,
-                containerWidth: proxy.size.width
+                containerWidth: proxy.size.width,
+                iconSizePreset: model.iconSizePreset,
+                labelDisplayMode: model.labelDisplayMode,
+                hasFilterBar: !model.filterQuery.isEmpty,
+                submenuRowCount: model.expandedWindows.count
             )
 
             VStack(spacing: 8) {
-                HStack(spacing: layout.itemSpacing) {
-                    ForEach(Array(model.candidates.enumerated()), id: \.element.id) { index, candidate in
-                        let candidateID = candidate.id
-                        let isSelected = index == model.selectedIndex
+                if !model.filterQuery.isEmpty {
+                    filterBarView
+                }
 
-                        candidateView(
-                            candidate,
-                            selected: isSelected,
-                            layout: layout
-                        )
-                        .contentShape(
-                            RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
-                        )
-                        .onHover { isHovering in
-                            model.handleHoverChange(
-                                candidateID: candidateID,
-                                isHovering: isHovering,
-                                pointerLocation: NSEvent.mouseLocation
+                if model.candidates.isEmpty {
+                    Text("No matching apps")
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                } else {
+                    HStack(spacing: layout.itemSpacing) {
+                        ForEach(Array(model.candidates.enumerated()), id: \.element.id) { index, candidate in
+                            let candidateID = candidate.id
+                            let isSelected = index == model.selectedIndex
+
+                            candidateView(
+                                candidate,
+                                selected: isSelected,
+                                layout: layout
                             )
-                            (model.shouldUsePointingHandCursor ? NSCursor.pointingHand : NSCursor.arrow).set()
+                            .contentShape(
+                                RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
+                            )
+                            .onHover { isHovering in
+                                model.handleHoverChange(
+                                    candidateID: candidateID,
+                                    isHovering: isHovering,
+                                    pointerLocation: NSEvent.mouseLocation
+                                )
+                                (model.shouldUsePointingHandCursor ? NSCursor.pointingHand : NSCursor.arrow).set()
+                            }
+                            .onTapGesture {
+                                model.onActivateCandidate(candidateID)
+                            }
+                            .help(candidate.name)
                         }
-                        .onTapGesture {
-                            model.onActivateCandidate(candidateID)
-                        }
-                        .help(candidate.name)
                     }
                 }
 
@@ -136,6 +162,10 @@ struct SwitcherView: View {
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity)
                         .accessibilityHidden(true)
+                }
+
+                if !model.expandedWindows.isEmpty {
+                    windowSubmenuView
                 }
             }
             .padding(.horizontal, SwitcherLayout.horizontalPadding)
@@ -165,19 +195,141 @@ struct SwitcherView: View {
         .padding(SwitcherLayout.borderInset)
     }
 
+    private var filterBarView: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(model.filterQuery)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+            Spacer()
+            Text("\(model.candidates.count)")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: SwitcherLayout.filterBarHeight - 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.primary.opacity(contrast == .increased ? 0.14 : 0.08))
+        )
+    }
+
+    private var windowSubmenuView: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Divider()
+                .padding(.bottom, 2)
+            HStack {
+                Text("Windows")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("↑↓ navigate • release to switch")
+                    .font(.system(size: 10, weight: .regular, design: .rounded))
+                    .foregroundStyle(.tertiary)
+            }
+            .frame(height: SwitcherLayout.submenuHeaderHeight - 4)
+            .padding(.horizontal, 6)
+
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(Array(model.expandedWindows.enumerated()), id: \.element.id) { index, window in
+                        let isWindowSelected = index == model.selectedWindowIndex
+                        HStack(spacing: 8) {
+                            Image(systemName: window.isMinimized ? "macwindow.badge.minus" : "macwindow")
+                                .font(.system(size: 11))
+                                .foregroundStyle(isWindowSelected ? .primary : .secondary)
+                            Text(window.title)
+                                .font(.system(size: 12, weight: isWindowSelected ? .semibold : .regular, design: .rounded))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer()
+                            if window.isMinimized {
+                                Text("Minimized")
+                                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: SwitcherLayout.submenuRowHeight - 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(
+                                    isWindowSelected
+                                        ? Color(nsColor: .controlAccentColor).opacity(contrast == .increased ? 0.35 : 0.24)
+                                        : .clear
+                                )
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            model.onActivateWindow(window.id)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: CGFloat(min(model.expandedWindows.count, SwitcherLayout.maxVisibleSubmenuRows)) * SwitcherLayout.submenuRowHeight)
+        }
+    }
+
     private func candidateView(
         _ candidate: AppCandidate,
         selected: Bool,
         layout: SwitcherLayout
     ) -> some View {
-        let showsInlineLabel = !layout.showsSelectedLabel
+        let showsInlineLabel = layout.showsInlineLabels
+        let badgeScale = max(0.75, min(1.15, layout.iconSize / 68))
 
         return VStack(spacing: layout.iconLabelSpacing) {
-            Image(nsImage: candidate.icon)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: layout.iconSize, height: layout.iconSize)
-                .shadow(color: .black.opacity(selected ? 0.24 : 0.16), radius: 5, y: 2)
+            ZStack {
+                Image(nsImage: candidate.icon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: layout.iconSize, height: layout.iconSize)
+                    .shadow(color: .black.opacity(selected ? 0.24 : 0.16), radius: 5, y: 2)
+                    .opacity(candidate.isMinimizedOrHidden ? 0.52 : 1)
+            }
+            .frame(width: layout.iconSize, height: layout.iconSize)
+            .overlay(alignment: .topTrailing) {
+                if model.showNotificationBadges,
+                   let badge = candidate.badgeLabel,
+                   !badge.isEmpty,
+                   layout.iconSize >= 32 {
+                    Text(badge)
+                        .font(.system(size: 10 * badgeScale, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 5 * badgeScale)
+                        .padding(.vertical, 1.5 * badgeScale)
+                        .background(Capsule(style: .continuous).fill(Color.red))
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .offset(x: 3, y: -2)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if model.showWindowCountBadges,
+                   candidate.windowCount > 1,
+                   layout.iconSize >= 32 {
+                    Text("\(candidate.windowCount)")
+                        .font(.system(size: 13 * badgeScale, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6 * badgeScale)
+                        .padding(.vertical, 2 * badgeScale)
+                        .frame(minWidth: 22 * badgeScale, minHeight: 22 * badgeScale)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.red)
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(.white.opacity(0.35), lineWidth: 0.75)
+                        )
+                        .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+                        .offset(x: 3, y: 3)
+                }
+            }
 
             if showsInlineLabel {
                 Text(candidate.name)
@@ -189,6 +341,7 @@ struct SwitcherView: View {
                         )
                     )
                     .foregroundStyle(selected ? .primary : .secondary)
+                    .opacity(candidate.isMinimizedOrHidden ? 0.65 : 1)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(width: layout.inlineLabelWidth)

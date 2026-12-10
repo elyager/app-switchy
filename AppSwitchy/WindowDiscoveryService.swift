@@ -26,18 +26,38 @@ enum WindowFilter {
 @MainActor
 final class WindowDiscoveryService: WindowDiscovering {
     private let recentStore: RecentApplicationStore
+    private let badgeProvider: (any DockBadgeProviding)?
     private let resolveCandidate: @MainActor (WindowSnapshot) -> AppCandidate?
+    private let hiddenOrMinimizedAppsProvider: @MainActor (Set<String>, pid_t) -> [AppCandidate]
     private let signposter = OSSignposter(subsystem: "com.elyager.AppSwitchy", category: "Switching")
 
     init(
         recentStore: RecentApplicationStore,
-        resolveCandidate: @escaping @MainActor (WindowSnapshot) -> AppCandidate? = WindowDiscoveryService.resolveCandidate
+        badgeProvider: (any DockBadgeProviding)? = nil,
+        resolveCandidate: @escaping @MainActor (WindowSnapshot) -> AppCandidate? = WindowDiscoveryService.resolveCandidate,
+        hiddenOrMinimizedAppsProvider: @escaping @MainActor (Set<String>, pid_t) -> [AppCandidate] = WindowDiscoveryService.defaultHiddenOrMinimizedApps
     ) {
         self.recentStore = recentStore
+        self.badgeProvider = badgeProvider
         self.resolveCandidate = resolveCandidate
+        self.hiddenOrMinimizedAppsProvider = hiddenOrMinimizedAppsProvider
     }
 
     func candidates(scope: DisplayScope, switcherScreen: NSScreen?) -> [AppCandidate] {
+        candidates(
+            scope: scope,
+            switcherScreen: switcherScreen,
+            includeMinimizedAndHidden: false,
+            includeNotificationBadges: false
+        )
+    }
+
+    func candidates(
+        scope: DisplayScope,
+        switcherScreen: NSScreen?,
+        includeMinimizedAndHidden: Bool,
+        includeNotificationBadges: Bool
+    ) -> [AppCandidate] {
         let interval = signposter.beginInterval("DiscoverWindows")
         defer { signposter.endInterval("DiscoverWindows", interval) }
         let displayBounds = boundsForEligibleDisplays(scope: scope, switcherScreen: switcherScreen)
@@ -49,36 +69,126 @@ final class WindowDiscoveryService: WindowDiscovering {
             return []
         }
 
+        let badges = includeNotificationBadges ? (badgeProvider?.badgeLabelsByBundleIDAndName() ?? [:]) : [:]
         return candidates(
             from: rawWindows.enumerated().compactMap(Self.parseWindow),
             ownPID: ProcessInfo.processInfo.processIdentifier,
-            displayBounds: displayBounds
+            displayBounds: displayBounds,
+            badges: badges,
+            includeMinimizedAndHidden: includeMinimizedAndHidden
         )
     }
 
-    func candidates(from snapshots: [WindowSnapshot], ownPID: pid_t, displayBounds: [CGRect]) -> [AppCandidate] {
+    func candidates(
+        from snapshots: [WindowSnapshot],
+        ownPID: pid_t,
+        displayBounds: [CGRect],
+        badges: [String: String] = [:],
+        includeMinimizedAndHidden: Bool = false
+    ) -> [AppCandidate] {
         var grouped: [String: AppCandidate] = [:]
+        var windowCounts: [String: Int] = [:]
         var resolvedOwners: Set<pid_t> = []
+        var pidToCandidateID: [pid_t: String] = [:]
+
         for window in snapshots {
             // Geometry filtering is cheap. Resolve process metadata/icons only once
             // for each owner with a qualifying window in this fresh snapshot.
             guard WindowFilter.qualifies(window, ownPID: ownPID, displayBounds: displayBounds,
-                                         ownerIsRegularApplication: true),
-                  resolvedOwners.insert(window.ownerPID).inserted,
-                  let candidate = resolveCandidate(window),
-                  grouped[candidate.id] == nil else { continue }
-            grouped[candidate.id] = candidate
+                                         ownerIsRegularApplication: true) else { continue }
+            if resolvedOwners.insert(window.ownerPID).inserted {
+                if let candidate = resolveCandidate(window) {
+                    pidToCandidateID[window.ownerPID] = candidate.id
+                    if grouped[candidate.id] == nil {
+                        grouped[candidate.id] = candidate
+                    }
+                }
+            }
+            if let candidateID = pidToCandidateID[window.ownerPID] {
+                windowCounts[candidateID, default: 0] += 1
+            }
         }
 
-        return grouped.values.sorted { left, right in
-            let leftMRU = recentStore.rank(for: left.id)
-            let rightMRU = recentStore.rank(for: right.id)
-            if leftMRU != rightMRU { return leftMRU < rightMRU }
-            if left.frontmostWindowRank != right.frontmostWindowRank {
-                return left.frontmostWindowRank < right.frontmostWindowRank
+        let visibleSorted = grouped.values.map { candidate in
+            let badge = Self.badge(for: candidate, in: badges)
+            return AppCandidate(
+                id: candidate.id,
+                bundleIdentifier: candidate.bundleIdentifier,
+                pid: candidate.pid,
+                name: candidate.name,
+                icon: candidate.icon,
+                frontmostWindowRank: candidate.frontmostWindowRank,
+                windowCount: max(windowCounts[candidate.id] ?? 1, 1),
+                badgeLabel: badge ?? candidate.badgeLabel,
+                isMinimizedOrHidden: false
+            )
+        }.sorted(by: compareCandidates)
+
+        guard includeMinimizedAndHidden else { return visibleSorted }
+
+        let visibleIDs = Set(visibleSorted.map(\.id))
+        let dimmedCandidates = hiddenOrMinimizedAppsProvider(visibleIDs, ownPID)
+            .filter { !visibleIDs.contains($0.id) }
+            .map { candidate in
+                let badge = Self.badge(for: candidate, in: badges)
+                return AppCandidate(
+                    id: candidate.id,
+                    bundleIdentifier: candidate.bundleIdentifier,
+                    pid: candidate.pid,
+                    name: candidate.name,
+                    icon: candidate.icon,
+                    frontmostWindowRank: candidate.frontmostWindowRank,
+                    windowCount: candidate.windowCount,
+                    badgeLabel: badge ?? candidate.badgeLabel,
+                    isMinimizedOrHidden: true
+                )
             }
-            return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
+            .sorted(by: compareCandidates)
+
+        return visibleSorted + dimmedCandidates
+    }
+
+    private func compareCandidates(_ left: AppCandidate, _ right: AppCandidate) -> Bool {
+        let leftMRU = recentStore.rank(for: left.id)
+        let rightMRU = recentStore.rank(for: right.id)
+        if leftMRU != rightMRU { return leftMRU < rightMRU }
+        if left.frontmostWindowRank != right.frontmostWindowRank {
+            return left.frontmostWindowRank < right.frontmostWindowRank
         }
+        return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
+    }
+
+    private static func badge(for candidate: AppCandidate, in badges: [String: String]) -> String? {
+        if let bundleID = candidate.bundleIdentifier, let label = badges[bundleID] {
+            return label
+        }
+        return badges[candidate.name]
+    }
+
+    private static func defaultHiddenOrMinimizedApps(excluding visibleIDs: Set<String>, ownPID: pid_t) -> [AppCandidate] {
+        var seen: Set<String> = visibleIDs
+        var result: [AppCandidate] = []
+        for app in NSWorkspace.shared.runningApplications {
+            guard app.processIdentifier != ownPID,
+                  !app.isTerminated,
+                  app.activationPolicy == .regular else { continue }
+            let id = RecentApplicationStore.identity(for: app)
+            guard seen.insert(id).inserted else { continue }
+            result.append(
+                AppCandidate(
+                    id: id,
+                    bundleIdentifier: app.bundleIdentifier,
+                    pid: app.processIdentifier,
+                    name: app.localizedName ?? app.bundleIdentifier ?? "Application",
+                    icon: icon(for: app),
+                    frontmostWindowRank: Int.max,
+                    windowCount: 0,
+                    badgeLabel: nil,
+                    isMinimizedOrHidden: true
+                )
+            )
+        }
+        return result
     }
 
     private static func resolveCandidate(_ window: WindowSnapshot) -> AppCandidate? {

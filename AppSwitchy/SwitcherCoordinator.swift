@@ -4,6 +4,23 @@ import os
 @MainActor
 protocol WindowDiscovering {
     func candidates(scope: DisplayScope, switcherScreen: NSScreen?) -> [AppCandidate]
+    func candidates(
+        scope: DisplayScope,
+        switcherScreen: NSScreen?,
+        includeMinimizedAndHidden: Bool,
+        includeNotificationBadges: Bool
+    ) -> [AppCandidate]
+}
+
+extension WindowDiscovering {
+    func candidates(
+        scope: DisplayScope,
+        switcherScreen: NSScreen?,
+        includeMinimizedAndHidden: Bool,
+        includeNotificationBadges: Bool
+    ) -> [AppCandidate] {
+        candidates(scope: scope, switcherScreen: switcherScreen)
+    }
 }
 
 @MainActor
@@ -16,7 +33,26 @@ protocol SwitcherPresenting {
     @discardableResult
     func show(candidates: [AppCandidate], selectedIndex: Int, on screen: NSScreen?) -> Bool
     func update(candidates: [AppCandidate], selectedIndex: Int)
+    func update(
+        candidates: [AppCandidate],
+        selectedIndex: Int,
+        filterQuery: String,
+        expandedWindows: [AppWindowInfo],
+        selectedWindowIndex: Int?
+    )
     func hide()
+}
+
+extension SwitcherPresenting {
+    func update(
+        candidates: [AppCandidate],
+        selectedIndex: Int,
+        filterQuery: String,
+        expandedWindows: [AppWindowInfo],
+        selectedWindowIndex: Int?
+    ) {
+        update(candidates: candidates, selectedIndex: selectedIndex)
+    }
 }
 
 /// Owns one stable candidate snapshot from the first cycle until commit or cancellation.
@@ -25,6 +61,8 @@ final class SwitcherCoordinator {
     private let discovery: any WindowDiscovering
     private let activation: any ApplicationActivating
     private let presentation: any SwitcherPresenting
+    private let windowListing: (any AppWindowListing)?
+    private let windowRaising: (any AppWindowRaising)?
     private let currentApplicationID: @MainActor () -> String?
     private let cancelInput: @MainActor () -> Void
     private let activationFailed: @MainActor () -> Void
@@ -36,6 +74,8 @@ final class SwitcherCoordinator {
         discovery: any WindowDiscovering,
         activation: any ApplicationActivating,
         presentation: any SwitcherPresenting,
+        windowListing: (any AppWindowListing)? = nil,
+        windowRaising: (any AppWindowRaising)? = nil,
         currentApplicationID: @escaping @MainActor () -> String?,
         cancelInput: @escaping @MainActor () -> Void,
         activationFailed: @escaping @MainActor () -> Void = {}
@@ -43,12 +83,20 @@ final class SwitcherCoordinator {
         self.discovery = discovery
         self.activation = activation
         self.presentation = presentation
+        self.windowListing = windowListing
+        self.windowRaising = windowRaising
         self.currentApplicationID = currentApplicationID
         self.cancelInput = cancelInput
         self.activationFailed = activationFailed
     }
 
-    func cycle(_ direction: CycleDirection, scope: DisplayScope, screen: NSScreen?) {
+    func cycle(
+        _ direction: CycleDirection,
+        scope: DisplayScope,
+        screen: NSScreen?,
+        includeMinimizedAndHidden: Bool = false,
+        includeNotificationBadges: Bool = false
+    ) {
         if state.phase == .tracking {
             state.cycle(direction)
             updatePresentation()
@@ -60,7 +108,12 @@ final class SwitcherCoordinator {
         defer { signposter.endInterval("OpenSwitcher", interval) }
         // Capture frontmost identity before discovery; the panel must not influence it.
         let currentID = currentApplicationID()
-        let candidates = discovery.candidates(scope: scope, switcherScreen: screen)
+        let candidates = discovery.candidates(
+            scope: scope,
+            switcherScreen: screen,
+            includeMinimizedAndHidden: includeMinimizedAndHidden,
+            includeNotificationBadges: includeNotificationBadges
+        )
         guard !(candidates.count == 1 && candidates.first?.id == currentID),
               state.begin(candidates: candidates, currentApplicationID: currentID, direction: direction)
         else { return }
@@ -77,6 +130,33 @@ final class SwitcherCoordinator {
         updatePresentation()
     }
 
+    func appendFilterCharacter(_ character: Character) {
+        guard state.phase == .tracking else { return }
+        state.appendFilterCharacter(character)
+        updatePresentation()
+    }
+
+    func backspaceFilter() {
+        guard state.phase == .tracking else { return }
+        state.backspaceFilter()
+        updatePresentation()
+    }
+
+    func navigateSubmenu(_ direction: CycleDirection, enabled: Bool = true) {
+        guard state.phase == .tracking, enabled else { return }
+        if state.isSubmenuOpen {
+            state.navigateSubmenu(direction)
+            updatePresentation()
+            return
+        }
+        guard direction == .forward,
+              let candidate = state.selectedCandidate,
+              let windows = windowListing?.windows(for: candidate),
+              !windows.isEmpty else { return }
+        state.openSubmenu(windows: windows)
+        updatePresentation()
+    }
+
     func activate(_ candidateID: String) {
         guard state.phase == .tracking,
               state.candidates.contains(where: { $0.id == candidateID }) else { return }
@@ -85,12 +165,31 @@ final class SwitcherCoordinator {
         commit()
     }
 
+    func activateWindow(_ windowID: String) {
+        guard state.phase == .tracking,
+              state.selectSubmenuWindow(id: windowID) != nil else { return }
+        cancelInput()
+        commit()
+    }
+
     func commit() {
-        guard let candidate = state.prepareCommit() else { return }
+        guard state.phase == .tracking else { return }
+        let selectedWindow = state.selectedWindow
+        guard let candidate = state.prepareCommit() else {
+            presentation.hide()
+            state.reset()
+            return
+        }
         presentation.hide()
         // A successful request is not proof of activation. The workspace observer
         // alone updates MRU after macOS confirms which application became active.
-        let accepted = activation.activate(candidate)
+        let accepted: Bool
+        if let selectedWindow, let windowRaising {
+            let raised = windowRaising.raiseWindow(selectedWindow)
+            accepted = raised || activation.activate(candidate)
+        } else {
+            accepted = activation.activate(candidate)
+        }
         state.reset()
         if !accepted {
             logger.error("Application activation request was rejected")
@@ -115,6 +214,12 @@ final class SwitcherCoordinator {
     }
 
     private func updatePresentation() {
-        presentation.update(candidates: state.candidates, selectedIndex: state.selectedIndex)
+        presentation.update(
+            candidates: state.candidates,
+            selectedIndex: state.selectedIndex,
+            filterQuery: state.filterQuery,
+            expandedWindows: state.expandedWindows,
+            selectedWindowIndex: state.selectedWindowIndex
+        )
     }
 }

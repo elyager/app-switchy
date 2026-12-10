@@ -23,6 +23,69 @@ final class AppPreferences {
         }
     }
 
+    var showWindowCountBadges: Bool {
+        didSet {
+            guard showWindowCountBadges != oldValue else { return }
+            defaults.set(showWindowCountBadges, forKey: Keys.showWindowCountBadges)
+        }
+    }
+
+    var showNotificationBadges: Bool {
+        didSet {
+            guard showNotificationBadges != oldValue else { return }
+            defaults.set(showNotificationBadges, forKey: Keys.showNotificationBadges)
+        }
+    }
+
+    var enableWindowSubmenu: Bool {
+        didSet {
+            guard enableWindowSubmenu != oldValue else { return }
+            defaults.set(enableWindowSubmenu, forKey: Keys.enableWindowSubmenu)
+        }
+    }
+
+    var includeMinimizedAndHidden: Bool {
+        didSet {
+            guard includeMinimizedAndHidden != oldValue else { return }
+            defaults.set(includeMinimizedAndHidden, forKey: Keys.includeMinimizedAndHidden)
+        }
+    }
+
+    var iconSizePreset: IconSizePreset {
+        didSet {
+            guard iconSizePreset != oldValue else { return }
+            defaults.set(iconSizePreset.rawValue, forKey: Keys.iconSizePreset)
+        }
+    }
+
+    var labelDisplayMode: LabelDisplayMode {
+        didSet {
+            guard labelDisplayMode != oldValue else { return }
+            defaults.set(labelDisplayMode.rawValue, forKey: Keys.labelDisplayMode)
+        }
+    }
+
+    var panelPosition: PanelPosition {
+        didSet {
+            guard panelPosition != oldValue else { return }
+            defaults.set(panelPosition.rawValue, forKey: Keys.panelPosition)
+        }
+    }
+
+    var hasCompletedOnboarding: Bool {
+        didSet {
+            guard hasCompletedOnboarding != oldValue else { return }
+            defaults.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding)
+        }
+    }
+
+    var automaticallyCheckForUpdates: Bool {
+        didSet {
+            guard automaticallyCheckForUpdates != oldValue else { return }
+            defaults.set(automaticallyCheckForUpdates, forKey: Keys.automaticallyCheckForUpdates)
+        }
+    }
+
     var holdRepeatInitialDelayMs: Double {
         didSet {
             let clamped = Self.clamp(holdRepeatInitialDelayMs, to: HoldRepeatTiming.initialDelayRange)
@@ -68,6 +131,21 @@ final class AppPreferences {
         displayScope = DisplayScope(
             rawValue: defaults.string(forKey: Keys.displayScope) ?? ""
         ) ?? .allVisible
+        showWindowCountBadges = defaults.object(forKey: Keys.showWindowCountBadges) as? Bool ?? true
+        showNotificationBadges = defaults.object(forKey: Keys.showNotificationBadges) as? Bool ?? true
+        enableWindowSubmenu = defaults.object(forKey: Keys.enableWindowSubmenu) as? Bool ?? true
+        includeMinimizedAndHidden = defaults.object(forKey: Keys.includeMinimizedAndHidden) as? Bool ?? false
+        iconSizePreset = IconSizePreset(
+            rawValue: defaults.string(forKey: Keys.iconSizePreset) ?? ""
+        ) ?? .medium
+        labelDisplayMode = LabelDisplayMode(
+            rawValue: defaults.string(forKey: Keys.labelDisplayMode) ?? ""
+        ) ?? .automatic
+        panelPosition = PanelPosition(
+            rawValue: defaults.string(forKey: Keys.panelPosition) ?? ""
+        ) ?? .center
+        hasCompletedOnboarding = defaults.object(forKey: Keys.hasCompletedOnboarding) as? Bool ?? false
+        automaticallyCheckForUpdates = defaults.object(forKey: Keys.automaticallyCheckForUpdates) as? Bool ?? true
         let storedInitialDelay = defaults.object(forKey: Keys.holdRepeatInitialDelayMs) as? Double
         holdRepeatInitialDelayMs = Self.clamp(
             storedInitialDelay ?? HoldRepeatTiming.defaultInitialDelayMs,
@@ -92,5 +170,14 @@ final class AppPreferences {
         static let displayScope = "displayScope"
         static let holdRepeatInitialDelayMs = "holdRepeatInitialDelayMs"
         static let holdRepeatIntervalMs = "holdRepeatIntervalMs"
+        static let showWindowCountBadges = "showWindowCountBadges"
+        static let showNotificationBadges = "showNotificationBadges"
+        static let enableWindowSubmenu = "enableWindowSubmenu"
+        static let includeMinimizedAndHidden = "includeMinimizedAndHidden"
+        static let iconSizePreset = "iconSizePreset"
+        static let labelDisplayMode = "labelDisplayMode"
+        static let panelPosition = "panelPosition"
+        static let hasCompletedOnboarding = "hasCompletedOnboarding"
+        static let automaticallyCheckForUpdates = "automaticallyCheckForUpdates"
     }
 }

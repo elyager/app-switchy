@@ -5,12 +5,19 @@ import SwiftUI
 final class SettingsViewModel {
     let preferences: AppPreferences
     let permissions: PermissionService
+    let updates: UpdateService
     var retryEventTap: () -> Void = {}
+    var showOnboarding: () -> Void = {}
     var isVisible = false
 
-    init(preferences: AppPreferences, permissions: PermissionService) {
+    init(
+        preferences: AppPreferences,
+        permissions: PermissionService,
+        updates: UpdateService = UpdateService()
+    ) {
         self.preferences = preferences
         self.permissions = permissions
+        self.updates = updates
     }
 
     var keyboardStatusTitle: String {
@@ -25,7 +32,7 @@ final class SettingsViewModel {
     var shortcutInstructions: String {
         let shortcut = preferences.fallbackShortcut.title
         if permissions.eventTapHealthy {
-            return "\(shortcut) opens App Switchy. Add Shift to move backward. Option-Tab opens the macOS switcher."
+            return "\(shortcut) opens App Switchy. Add Shift to move backward, type to filter, or press ↓ for windows. Option-Tab opens the macOS switcher."
         }
         if permissions.fallbackRegistered {
             let recovery = permissions.accessibilityTrusted ? "Retry to restore" : "Enable Accessibility for"
@@ -41,9 +48,49 @@ struct SettingsView: View {
     @Bindable var model: SettingsViewModel
 
     var body: some View {
+        TabView {
+            generalTab
+                .tabItem {
+                    Label("General", systemImage: "gearshape")
+                }
+
+            appearanceTab
+                .tabItem {
+                    Label("Appearance", systemImage: "paintbrush")
+                }
+
+            updatesTab
+                .tabItem {
+                    Label("Updates", systemImage: "arrow.down.circle")
+                }
+        }
+        .frame(width: 520, height: 540)
+        .onAppear {
+            model.isVisible = true
+            model.permissions.refresh()
+        }
+        .onDisappear {
+            model.isVisible = false
+        }
+        .onChange(of: model.permissions.accessibilityTrusted) { wasTrusted, isTrusted in
+            if !wasTrusted, isTrusted {
+                model.retryEventTap()
+            }
+        }
+        .task(id: shouldPollPermissions) {
+            guard shouldPollPermissions else { return }
+            while !Task.isCancelled, shouldPollPermissions {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, shouldPollPermissions else { return }
+                model.permissions.refresh()
+            }
+        }
+    }
+
+    private var generalTab: some View {
         @Bindable var preferences = model.preferences
 
-        Form {
+        return Form {
             Section("Keyboard switching") {
                 HStack {
                     Circle()
@@ -83,6 +130,10 @@ struct SettingsView: View {
                         Text(scope.title).tag(scope)
                     }
                 }
+
+                Toggle("Include minimized & hidden apps (dimmed)", isOn: $preferences.includeMinimizedAndHidden)
+
+                Toggle("Window-title submenu on ↓", isOn: $preferences.enableWindowSubmenu)
 
                 Toggle(
                     "Launch at login",
@@ -134,6 +185,9 @@ struct SettingsView: View {
                 }
 
                 HStack {
+                    Button("Show Welcome Guide") {
+                        model.showOnboarding()
+                    }
                     Spacer()
                     Button("Reset Defaults") {
                         preferences.resetHoldRepeatTiming()
@@ -154,26 +208,119 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 610)
-        .onAppear {
-            model.isVisible = true
-            model.permissions.refresh()
-        }
-        .onDisappear {
-            model.isVisible = false
-        }
-        .onChange(of: model.permissions.accessibilityTrusted) { wasTrusted, isTrusted in
-            if !wasTrusted, isTrusted {
-                model.retryEventTap()
+    }
+
+    private var appearanceTab: some View {
+        @Bindable var preferences = model.preferences
+
+        return Form {
+            Section("Switcher layout") {
+                Picker("Icon size", selection: $preferences.iconSizePreset) {
+                    ForEach(IconSizePreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Picker("App labels", selection: $preferences.labelDisplayMode) {
+                    ForEach(LabelDisplayMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+
+                Picker("Panel position", selection: $preferences.panelPosition) {
+                    ForEach(PanelPosition.allCases) { position in
+                        Text(position.title).tag(position)
+                    }
+                }
+            }
+
+            Section("Badges") {
+                Toggle("Show multi-window count badges", isOn: $preferences.showWindowCountBadges)
+                Toggle("Show Dock notification badges", isOn: $preferences.showNotificationBadges)
+                Text("Notification badges and window submenus use your existing Accessibility permission — Screen Recording is never required.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
-        .task(id: shouldPollPermissions) {
-            guard shouldPollPermissions else { return }
-            while !Task.isCancelled, shouldPollPermissions {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, shouldPollPermissions else { return }
-                model.permissions.refresh()
+        .formStyle(.grouped)
+    }
+
+    private var updatesTab: some View {
+        @Bindable var preferences = model.preferences
+
+        return Form {
+            Section("Software updates") {
+                LabeledContent("Current version", value: model.updates.currentVersionString)
+
+                Toggle("Automatically check for updates", isOn: $preferences.automaticallyCheckForUpdates)
+
+                HStack {
+                    updateStatusView
+                    Spacer()
+                    Button("Check Now") {
+                        Task {
+                            await model.updates.checkForUpdates(userInitiated: true)
+                        }
+                    }
+                    .disabled(model.updates.state == .checking)
+                }
             }
+
+            Section("Homebrew") {
+                Text("Install or upgrade App Switchy via Homebrew Cask:")
+                    .foregroundStyle(.secondary)
+                Text("brew install --cask elyager/tap/app-switchy")
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private var updateStatusView: some View {
+        switch model.updates.state {
+        case .idle:
+            if let lastChecked = model.updates.lastCheckedAt {
+                Text("Last checked \(lastChecked.formatted(date: .abbreviated, time: .shortened))")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Not checked yet")
+                    .foregroundStyle(.secondary)
+            }
+        case .checking:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Checking for updates…")
+                    .foregroundStyle(.secondary)
+            }
+        case .upToDate(let version):
+            Label("App Switchy \(version) is up to date", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .available(let update):
+            VStack(alignment: .leading, spacing: 4) {
+                Label("Version \(update.version) is available", systemImage: "arrow.down.circle.fill")
+                    .foregroundStyle(.blue)
+                HStack(spacing: 8) {
+                    Button("Download") {
+                        model.updates.openDownload(for: update)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    if update.releaseNotesURL != nil {
+                        Button("Release Notes") {
+                            model.updates.openReleaseNotes(for: update)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        case .failed(let message):
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.red)
         }
     }
 

@@ -6,6 +6,11 @@ App Switchy is a macOS 15+ menu-bar utility that provides a desktop-aware applic
 
 - Command-Tab opens App Switchy, Command-Shift-Tab moves backward, Escape cancels, and releasing the shortcut activates the selection.
 - Option-Tab opens the native macOS application switcher, preserving the familiar system behavior on the inverted shortcut.
+- Type letters while the switcher is open to filter apps in place (prefix, substring, and fuzzy matching; Backspace edits the query).
+- Press `↓` on a highlighted app to open an Accessibility-powered window-title submenu (`↑`/`↓` or click to switch directly to a specific window without Screen Recording).
+- Tiles can display multi-window count badges and Dock notification badges (read via Accessibility, zero Screen Recording).
+- Settings includes tabbed **General**, **Appearance** (Small/Medium/Large icons, Automatic/Always/Selected-only labels, Center/Near-pointer positioning, badge toggles, and opt-in dimmed minimized/hidden apps), and **Updates** (Sparkle-compatible `appcast.xml` update checks + Homebrew Cask info).
+- A 2-step first-run onboarding guide highlights the zero-Screen-Recording privacy model and walks through enabling Accessibility.
 - The candidate list is captured before the panel appears and stays stable during a switching gesture.
 - Candidates are grouped by application and sorted using a persisted most-recently-used history.
 - Windows must be on screen, layer zero, nontransparent, at least 100 by 80 points, and owned by a regular GUI application.
