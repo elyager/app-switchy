@@ -109,6 +109,18 @@ final class SwitcherCoordinatorTests: XCTestCase {
         XCTAssertEqual(fixture.discovery.scope, .switcherDisplay)
     }
 
+    func testIgnoredBundleIdentifiersReachDiscovery() {
+        let fixture = Fixture()
+        let ignored: Set<String> = ["com.example.overlay"]
+        fixture.coordinator.cycle(
+            .forward,
+            scope: .allVisible,
+            screen: nil,
+            ignoredBundleIdentifiers: ignored
+        )
+        XCTAssertEqual(fixture.discovery.ignoredBundleIdentifiers, ignored)
+    }
+
     @MainActor
     private final class Fixture {
         let discovery = Discovery()
@@ -134,10 +146,21 @@ final class SwitcherCoordinatorTests: XCTestCase {
         var result = [makeCandidate("one", pid: 100), makeCandidate("two", pid: 101), makeCandidate("three", pid: 102)]
         var calls = 0
         var scope: DisplayScope?
+        var ignoredBundleIdentifiers: Set<String> = []
         func candidates(scope: DisplayScope, switcherScreen: NSScreen?) -> [AppCandidate] {
             calls += 1
             self.scope = scope
             return result
+        }
+        func candidates(
+            scope: DisplayScope,
+            switcherScreen: NSScreen?,
+            includeMinimizedAndHidden: Bool,
+            includeNotificationBadges: Bool,
+            ignoredBundleIdentifiers: Set<String>
+        ) -> [AppCandidate] {
+            self.ignoredBundleIdentifiers = ignoredBundleIdentifiers
+            return candidates(scope: scope, switcherScreen: switcherScreen)
         }
     }
 

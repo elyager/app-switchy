@@ -292,6 +292,66 @@ final class EnhancementFeatureTests: XCTestCase {
         XCTAssertEqual(upToDateService.state, .upToDate(currentVersion: "1.2.0"))
     }
 
+    func testIgnoredVisibleAndHiddenAppsDoNotLeakIntoDimmedCandidates() {
+        let suiteName = "EnhancementFeatureTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = RecentApplicationStore(defaults: defaults)
+
+        let visibleIgnored = makeCandidate("com.example.overlay", name: "Overlay", pid: 2)
+        let hiddenIgnored = AppCandidate(
+            id: "com.example.helper",
+            bundleIdentifier: "com.example.helper",
+            pid: 98,
+            name: "Helper",
+            icon: NSImage(size: NSSize(width: 32, height: 32)),
+            frontmostWindowRank: Int.max,
+            isMinimizedOrHidden: true
+        )
+        let hiddenAllowed = AppCandidate(
+            id: "com.example.notes",
+            bundleIdentifier: "com.example.notes",
+            pid: 99,
+            name: "Notes",
+            icon: NSImage(size: NSSize(width: 32, height: 32)),
+            frontmostWindowRank: Int.max,
+            isMinimizedOrHidden: true
+        )
+
+        var capturedExcludedIDs: Set<String> = []
+        let service = WindowDiscoveryService(
+            recentStore: store,
+            resolveCandidate: { window in
+                if window.ownerPID == 2 { return visibleIgnored }
+                return self.makeCandidate("com.example.mail", name: "Mail", pid: window.ownerPID)
+            },
+            hiddenOrMinimizedAppsProvider: { excludedIDs, _ in
+                capturedExcludedIDs = excludedIDs
+                // Even if the provider stubbornly returns visibleIgnored and hiddenIgnored,
+                // WindowDiscoveryService must filter both out.
+                return [visibleIgnored, hiddenIgnored, hiddenAllowed]
+            }
+        )
+
+        let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let snapshots = [
+            WindowSnapshot(ownerPID: 2, ownerName: "Overlay", layer: 0, alpha: 1, bounds: CGRect(x: 10, y: 10, width: 400, height: 300), isOnScreen: true, rank: 0),
+            WindowSnapshot(ownerPID: 3, ownerName: "Mail", layer: 0, alpha: 1, bounds: CGRect(x: 10, y: 10, width: 400, height: 300), isOnScreen: true, rank: 1),
+        ]
+
+        let result = service.candidates(
+            from: snapshots,
+            ownPID: 1,
+            displayBounds: [display],
+            includeMinimizedAndHidden: true,
+            ignoredBundleIdentifiers: ["com.example.overlay", "com.example.helper"]
+        )
+
+        XCTAssertTrue(capturedExcludedIDs.contains("com.example.overlay"))
+        XCTAssertTrue(capturedExcludedIDs.contains("com.example.helper"))
+        XCTAssertEqual(result.map(\.id), ["com.example.mail", "com.example.notes"])
+    }
+
     // MARK: - Test Doubles
 
     private func makeCandidate(_ id: String, name: String, pid: pid_t) -> AppCandidate {

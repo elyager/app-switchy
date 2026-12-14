@@ -1,4 +1,12 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+struct IgnoredAppDisplayInfo: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let icon: NSImage?
+}
 
 @MainActor
 @Observable
@@ -9,15 +17,100 @@ final class SettingsViewModel {
     var retryEventTap: () -> Void = {}
     var showOnboarding: () -> Void = {}
     var isVisible = false
+    @ObservationIgnored private let runningApplicationsProvider: @MainActor () -> [IgnoredAppDisplayInfo]
+    @ObservationIgnored private let resolveApplicationInfo: @MainActor (String) -> IgnoredAppDisplayInfo
 
     init(
         preferences: AppPreferences,
         permissions: PermissionService,
-        updates: UpdateService = UpdateService()
+        updates: UpdateService = UpdateService(),
+        runningApplicationsProvider: @escaping @MainActor () -> [IgnoredAppDisplayInfo] = SettingsViewModel.defaultRunningApplications,
+        resolveApplicationInfo: @escaping @MainActor (String) -> IgnoredAppDisplayInfo = SettingsViewModel.defaultApplicationInfo
     ) {
         self.preferences = preferences
         self.permissions = permissions
         self.updates = updates
+        self.runningApplicationsProvider = runningApplicationsProvider
+        self.resolveApplicationInfo = resolveApplicationInfo
+    }
+
+    var availableRunningAppsToIgnore: [IgnoredAppDisplayInfo] {
+        let ignored = preferences.ignoredBundleIdentifiers
+        return runningApplicationsProvider()
+            .filter { !ignored.contains($0.id) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    var ignoredAppItems: [IgnoredAppDisplayInfo] {
+        preferences.sortedIgnoredBundleIdentifiers.map(resolveApplicationInfo)
+    }
+
+    func chooseApplicationFromDisk() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.prompt = "Exclude"
+
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            if let bundleIdentifier = Bundle(url: url)?.bundleIdentifier {
+                preferences.addIgnoredBundleIdentifier(bundleIdentifier)
+            }
+        }
+    }
+
+    private static func defaultRunningApplications() -> [IgnoredAppDisplayInfo] {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let ownBundleID = Bundle.main.bundleIdentifier
+        var seen = Set<String>()
+        var items: [IgnoredAppDisplayInfo] = []
+
+        for app in NSWorkspace.shared.runningApplications {
+            guard app.processIdentifier != ownPID,
+                  !app.isTerminated,
+                  app.activationPolicy == .regular,
+                  let bundleID = app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !bundleID.isEmpty,
+                  bundleID != ownBundleID,
+                  seen.insert(bundleID).inserted else {
+                continue
+            }
+            let icon = app.bundleURL.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? app.icon
+            items.append(
+                IgnoredAppDisplayInfo(
+                    id: bundleID,
+                    name: app.localizedName ?? bundleID,
+                    icon: icon
+                )
+            )
+        }
+        return items
+    }
+
+    private static func defaultApplicationInfo(for bundleIdentifier: String) -> IgnoredAppDisplayInfo {
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
+            let bundle = Bundle(url: appURL)
+            let displayName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle?.object(forInfoDictionaryKey: kCFBundleNameKey as String) as? String)
+                ?? appURL.deletingPathExtension().lastPathComponent
+            let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+            return IgnoredAppDisplayInfo(id: bundleIdentifier, name: displayName, icon: icon)
+        }
+        if let runningApp = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleIdentifier }) {
+            return IgnoredAppDisplayInfo(
+                id: bundleIdentifier,
+                name: runningApp.localizedName ?? bundleIdentifier,
+                icon: runningApp.icon
+            )
+        }
+        return IgnoredAppDisplayInfo(
+            id: bundleIdentifier,
+            name: bundleIdentifier,
+            icon: NSImage(systemSymbolName: "app", accessibilityDescription: "Application")
+        )
     }
 
     var keyboardStatusTitle: String {
@@ -46,6 +139,7 @@ final class SettingsViewModel {
 
 struct SettingsView: View {
     @Bindable var model: SettingsViewModel
+    @State private var manualBundleIdentifier = ""
 
     var body: some View {
         TabView {
@@ -57,6 +151,11 @@ struct SettingsView: View {
             appearanceTab
                 .tabItem {
                     Label("Appearance", systemImage: "paintbrush")
+                }
+
+            ignoredTab
+                .tabItem {
+                    Label("Ignored", systemImage: "eye.slash")
                 }
 
             updatesTab
@@ -244,6 +343,88 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var ignoredTab: some View {
+        let runningApps = model.availableRunningAppsToIgnore
+        let ignoredApps = model.ignoredAppItems
+
+        return Form {
+            Section("Add ignored application") {
+                HStack(spacing: 8) {
+                    Menu {
+                        if runningApps.isEmpty {
+                            Text("No other running applications")
+                        } else {
+                            ForEach(runningApps) { app in
+                                Button(app.name) {
+                                    model.preferences.addIgnoredBundleIdentifier(app.id)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Add Running App…", systemImage: "macwindow.badge.plus")
+                    }
+
+                    Button("Choose App…") {
+                        model.chooseApplicationFromDisk()
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Bundle identifier (e.g. com.example.Overlay)", text: $manualBundleIdentifier)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(addManualBundleIdentifier)
+                    Button("Add", action: addManualBundleIdentifier)
+                        .disabled(manualBundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                Text("Excluded apps are omitted from the switcher strip while keeping MRU history intact.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Excluded applications (\(ignoredApps.count))") {
+                if ignoredApps.isEmpty {
+                    Text("No ignored applications yet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(ignoredApps) { app in
+                        HStack(spacing: 10) {
+                            if let icon = app.icon {
+                                Image(nsImage: icon)
+                                    .resizable()
+                                    .frame(width: 24, height: 24)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(app.name)
+                                    .font(.body)
+                                if app.name != app.id {
+                                    Text(app.id)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                model.preferences.removeIgnoredBundleIdentifier(app.id)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove \(app.name)")
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func addManualBundleIdentifier() {
+        if model.preferences.addIgnoredBundleIdentifier(manualBundleIdentifier) {
+            manualBundleIdentifier = ""
+        }
     }
 
     private var updatesTab: some View {

@@ -52,6 +52,32 @@ final class WindowDiscoveryServiceTests: XCTestCase {
         }
     }
 
+    func testIgnoredBundleIDsExcludedFromVisibleDiscoveryWithoutBreakingSinglePIDResolution() {
+        withStore { store in
+            store.record(identity: "com.example.keep")
+            var lookups: [pid_t] = []
+            let service = WindowDiscoveryService(recentStore: store) { window in
+                lookups.append(window.ownerPID)
+                let bundleID = window.ownerPID == 2 ? "com.example.ignored" : "com.example.keep"
+                return self.candidate(window, identity: bundleID)
+            }
+
+            let result = service.candidates(
+                from: [
+                    window(pid: 2, rank: 0),
+                    window(pid: 2, rank: 1),
+                    window(pid: 3, rank: 2),
+                ],
+                ownPID: 1,
+                displayBounds: [display],
+                ignoredBundleIdentifiers: ["com.example.ignored"]
+            )
+
+            XCTAssertEqual(lookups, [2, 3])
+            XCTAssertEqual(result.map(\.id), ["com.example.keep"])
+        }
+    }
+
     private var display: CGRect { CGRect(x: 0, y: 0, width: 1440, height: 900) }
 
     private func window(pid: pid_t, rank: Int = 0, layer: Int = 0) -> WindowSnapshot {

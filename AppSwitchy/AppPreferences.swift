@@ -86,6 +86,47 @@ final class AppPreferences {
         }
     }
 
+    var ignoredBundleIdentifiers: Set<String> {
+        didSet {
+            let normalized = Self.normalizeBundleIdentifiers(ignoredBundleIdentifiers)
+            if normalized != ignoredBundleIdentifiers {
+                ignoredBundleIdentifiers = normalized
+                return
+            }
+            guard ignoredBundleIdentifiers != oldValue else { return }
+            defaults.set(ignoredBundleIdentifiers.sorted(), forKey: Keys.ignoredBundleIdentifiers)
+        }
+    }
+
+    var sortedIgnoredBundleIdentifiers: [String] {
+        ignoredBundleIdentifiers.sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
+    }
+
+    @discardableResult
+    func addIgnoredBundleIdentifier(_ rawIdentifier: String) -> Bool {
+        guard let normalized = Self.normalizeBundleIdentifier(rawIdentifier) else {
+            return false
+        }
+        return ignoredBundleIdentifiers.insert(normalized).inserted
+    }
+
+    func removeIgnoredBundleIdentifier(_ identifier: String) {
+        if let normalized = Self.normalizeBundleIdentifier(identifier) {
+            ignoredBundleIdentifiers.remove(normalized)
+        } else {
+            ignoredBundleIdentifiers.remove(identifier)
+        }
+    }
+
+    func isIgnored(bundleIdentifier: String?) -> Bool {
+        guard let normalized = Self.normalizeBundleIdentifier(bundleIdentifier) else {
+            return false
+        }
+        return ignoredBundleIdentifiers.contains(normalized)
+    }
+
     var holdRepeatInitialDelayMs: Double {
         didSet {
             let clamped = Self.clamp(holdRepeatInitialDelayMs, to: HoldRepeatTiming.initialDelayRange)
@@ -146,6 +187,9 @@ final class AppPreferences {
         ) ?? .center
         hasCompletedOnboarding = defaults.object(forKey: Keys.hasCompletedOnboarding) as? Bool ?? false
         automaticallyCheckForUpdates = defaults.object(forKey: Keys.automaticallyCheckForUpdates) as? Bool ?? true
+        ignoredBundleIdentifiers = Self.normalizeBundleIdentifiers(
+            defaults.stringArray(forKey: Keys.ignoredBundleIdentifiers) ?? []
+        )
         let storedInitialDelay = defaults.object(forKey: Keys.holdRepeatInitialDelayMs) as? Double
         holdRepeatInitialDelayMs = Self.clamp(
             storedInitialDelay ?? HoldRepeatTiming.defaultInitialDelayMs,
@@ -165,6 +209,16 @@ final class AppPreferences {
         min(max(value, range.lowerBound), range.upperBound)
     }
 
+    private static func normalizeBundleIdentifier(_ rawIdentifier: String?) -> String? {
+        guard let rawIdentifier else { return nil }
+        let trimmed = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func normalizeBundleIdentifiers<S: Sequence>(_ rawIdentifiers: S) -> Set<String> where S.Element == String {
+        Set(rawIdentifiers.compactMap(normalizeBundleIdentifier))
+    }
+
     private enum Keys {
         static let fallbackShortcut = "fallbackShortcut"
         static let displayScope = "displayScope"
@@ -179,5 +233,6 @@ final class AppPreferences {
         static let panelPosition = "panelPosition"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let automaticallyCheckForUpdates = "automaticallyCheckForUpdates"
+        static let ignoredBundleIdentifiers = "ignoredBundleIdentifiers"
     }
 }
