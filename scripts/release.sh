@@ -209,7 +209,12 @@ DMG_MOUNTED=false
 
 # Record the checksum before replacement so a failed read leaves the old DMG intact.
 DMG_CHECKSUM="$(/usr/bin/shasum -a 256 "$CANDIDATE_DMG")"
-print -r -- "${DMG_CHECKSUM%% *}  $FINAL_DMG" > "$REPORT_DIR/SHA256.txt"
+SHA256_HEX="${DMG_CHECKSUM%% *}"
+FINAL_SHA256="$FINAL_DMG.sha256"
+print -r -- "$SHA256_HEX  $FINAL_DMG" > "$REPORT_DIR/SHA256.txt"
+print -r -- "$SHA256_HEX  ${FINAL_DMG:t}" > "$FINAL_SHA256.tmp"
 # All verification is complete before this atomic replacement of the old artifact.
+mv -f "$FINAL_SHA256.tmp" "$FINAL_SHA256"
 mv -f "$CANDIDATE_DMG" "$FINAL_DMG"
 print "Verified release: $FINAL_DMG"
+print "Verified SHA-256 sidecar: $FINAL_SHA256"

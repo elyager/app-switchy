@@ -267,7 +267,8 @@ extension AppDelegate: EventTapServiceDelegate {
             scope: preferences.displayScope,
             screen: screenContainingPointer(),
             includeMinimizedAndHidden: preferences.includeMinimizedAndHidden,
-            includeNotificationBadges: preferences.showNotificationBadges
+            includeNotificationBadges: preferences.showNotificationBadges,
+            ignoredBundleIdentifiers: preferences.ignoredBundleIdentifiers
         )
     }
 
@@ -311,7 +312,8 @@ extension AppDelegate: GlobalHotKeyServiceDelegate {
             scope: preferences.displayScope,
             screen: screenContainingPointer(),
             includeMinimizedAndHidden: preferences.includeMinimizedAndHidden,
-            includeNotificationBadges: preferences.showNotificationBadges
+            includeNotificationBadges: preferences.showNotificationBadges,
+            ignoredBundleIdentifiers: preferences.ignoredBundleIdentifiers
         )
     }
 

@@ -10,6 +10,13 @@ protocol WindowDiscovering {
         includeMinimizedAndHidden: Bool,
         includeNotificationBadges: Bool
     ) -> [AppCandidate]
+    func candidates(
+        scope: DisplayScope,
+        switcherScreen: NSScreen?,
+        includeMinimizedAndHidden: Bool,
+        includeNotificationBadges: Bool,
+        ignoredBundleIdentifiers: Set<String>
+    ) -> [AppCandidate]
 }
 
 extension WindowDiscovering {
@@ -20,6 +27,21 @@ extension WindowDiscovering {
         includeNotificationBadges: Bool
     ) -> [AppCandidate] {
         candidates(scope: scope, switcherScreen: switcherScreen)
+    }
+
+    func candidates(
+        scope: DisplayScope,
+        switcherScreen: NSScreen?,
+        includeMinimizedAndHidden: Bool,
+        includeNotificationBadges: Bool,
+        ignoredBundleIdentifiers: Set<String>
+    ) -> [AppCandidate] {
+        candidates(
+            scope: scope,
+            switcherScreen: switcherScreen,
+            includeMinimizedAndHidden: includeMinimizedAndHidden,
+            includeNotificationBadges: includeNotificationBadges
+        )
     }
 }
 
@@ -95,7 +117,8 @@ final class SwitcherCoordinator {
         scope: DisplayScope,
         screen: NSScreen?,
         includeMinimizedAndHidden: Bool = false,
-        includeNotificationBadges: Bool = false
+        includeNotificationBadges: Bool = false,
+        ignoredBundleIdentifiers: Set<String> = []
     ) {
         if state.phase == .tracking {
             state.cycle(direction)
@@ -112,7 +135,8 @@ final class SwitcherCoordinator {
             scope: scope,
             switcherScreen: screen,
             includeMinimizedAndHidden: includeMinimizedAndHidden,
-            includeNotificationBadges: includeNotificationBadges
+            includeNotificationBadges: includeNotificationBadges,
+            ignoredBundleIdentifiers: ignoredBundleIdentifiers
         )
         guard !(candidates.count == 1 && candidates.first?.id == currentID),
               state.begin(candidates: candidates, currentApplicationID: currentID, direction: direction)

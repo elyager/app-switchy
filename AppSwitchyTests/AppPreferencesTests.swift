@@ -102,6 +102,35 @@ final class AppPreferencesTests: XCTestCase {
         }
     }
 
+    func testIgnoredBundleIdentifiersPersistTrimDeduplicateWithoutTriggeringOnChange() {
+        withDefaults { defaults in
+            let preferences = AppPreferences(defaults: defaults)
+            var onChangeCalls = 0
+            preferences.onChange = { onChangeCalls += 1 }
+
+            XCTAssertTrue(preferences.ignoredBundleIdentifiers.isEmpty)
+            XCTAssertFalse(preferences.addIgnoredBundleIdentifier("   "))
+            XCTAssertTrue(preferences.addIgnoredBundleIdentifier("  com.example.Overlay  "))
+            XCTAssertFalse(preferences.addIgnoredBundleIdentifier("com.example.Overlay"))
+            XCTAssertTrue(preferences.addIgnoredBundleIdentifier("com.example.Helper"))
+
+            // Ignored list mutations must not notify hotkey/scope onChange listeners.
+            XCTAssertEqual(onChangeCalls, 0)
+            XCTAssertTrue(preferences.isIgnored(bundleIdentifier: "com.example.Overlay"))
+            XCTAssertFalse(preferences.isIgnored(bundleIdentifier: nil))
+            XCTAssertFalse(preferences.isIgnored(bundleIdentifier: ""))
+
+            let reloaded = AppPreferences(defaults: defaults)
+            XCTAssertEqual(
+                reloaded.ignoredBundleIdentifiers,
+                Set(["com.example.Helper", "com.example.Overlay"])
+            )
+
+            reloaded.removeIgnoredBundleIdentifier("  com.example.Overlay ")
+            XCTAssertEqual(reloaded.ignoredBundleIdentifiers, Set(["com.example.Helper"]))
+        }
+    }
+
     private func withDefaults(_ body: (UserDefaults) -> Void) {
         let suiteName = "AppPreferencesTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

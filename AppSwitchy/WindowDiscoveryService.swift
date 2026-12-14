@@ -48,7 +48,8 @@ final class WindowDiscoveryService: WindowDiscovering {
             scope: scope,
             switcherScreen: switcherScreen,
             includeMinimizedAndHidden: false,
-            includeNotificationBadges: false
+            includeNotificationBadges: false,
+            ignoredBundleIdentifiers: []
         )
     }
 
@@ -57,6 +58,22 @@ final class WindowDiscoveryService: WindowDiscovering {
         switcherScreen: NSScreen?,
         includeMinimizedAndHidden: Bool,
         includeNotificationBadges: Bool
+    ) -> [AppCandidate] {
+        candidates(
+            scope: scope,
+            switcherScreen: switcherScreen,
+            includeMinimizedAndHidden: includeMinimizedAndHidden,
+            includeNotificationBadges: includeNotificationBadges,
+            ignoredBundleIdentifiers: []
+        )
+    }
+
+    func candidates(
+        scope: DisplayScope,
+        switcherScreen: NSScreen?,
+        includeMinimizedAndHidden: Bool,
+        includeNotificationBadges: Bool,
+        ignoredBundleIdentifiers: Set<String>
     ) -> [AppCandidate] {
         let interval = signposter.beginInterval("DiscoverWindows")
         defer { signposter.endInterval("DiscoverWindows", interval) }
@@ -75,7 +92,8 @@ final class WindowDiscoveryService: WindowDiscovering {
             ownPID: ProcessInfo.processInfo.processIdentifier,
             displayBounds: displayBounds,
             badges: badges,
-            includeMinimizedAndHidden: includeMinimizedAndHidden
+            includeMinimizedAndHidden: includeMinimizedAndHidden,
+            ignoredBundleIdentifiers: ignoredBundleIdentifiers
         )
     }
 
@@ -84,7 +102,8 @@ final class WindowDiscoveryService: WindowDiscovering {
         ownPID: pid_t,
         displayBounds: [CGRect],
         badges: [String: String] = [:],
-        includeMinimizedAndHidden: Bool = false
+        includeMinimizedAndHidden: Bool = false,
+        ignoredBundleIdentifiers: Set<String> = []
     ) -> [AppCandidate] {
         var grouped: [String: AppCandidate] = [:]
         var windowCounts: [String: Int] = [:]
@@ -97,7 +116,8 @@ final class WindowDiscoveryService: WindowDiscovering {
             guard WindowFilter.qualifies(window, ownPID: ownPID, displayBounds: displayBounds,
                                          ownerIsRegularApplication: true) else { continue }
             if resolvedOwners.insert(window.ownerPID).inserted {
-                if let candidate = resolveCandidate(window) {
+                if let candidate = resolveCandidate(window),
+                   !Self.isCandidateIgnored(candidate, ignoredBundleIdentifiers: ignoredBundleIdentifiers) {
                     pidToCandidateID[window.ownerPID] = candidate.id
                     if grouped[candidate.id] == nil {
                         grouped[candidate.id] = candidate
@@ -127,8 +147,12 @@ final class WindowDiscoveryService: WindowDiscovering {
         guard includeMinimizedAndHidden else { return visibleSorted }
 
         let visibleIDs = Set(visibleSorted.map(\.id))
-        let dimmedCandidates = hiddenOrMinimizedAppsProvider(visibleIDs, ownPID)
-            .filter { !visibleIDs.contains($0.id) }
+        let excludedIDs = visibleIDs.union(ignoredBundleIdentifiers)
+        let dimmedCandidates = hiddenOrMinimizedAppsProvider(excludedIDs, ownPID)
+            .filter { candidate in
+                !visibleIDs.contains(candidate.id)
+                    && !Self.isCandidateIgnored(candidate, ignoredBundleIdentifiers: ignoredBundleIdentifiers)
+            }
             .map { candidate in
                 let badge = Self.badge(for: candidate, in: badges)
                 return AppCandidate(
@@ -156,6 +180,18 @@ final class WindowDiscoveryService: WindowDiscovering {
             return left.frontmostWindowRank < right.frontmostWindowRank
         }
         return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
+    }
+
+    private static func isCandidateIgnored(
+        _ candidate: AppCandidate,
+        ignoredBundleIdentifiers: Set<String>
+    ) -> Bool {
+        guard !ignoredBundleIdentifiers.isEmpty,
+              let bundleID = candidate.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !bundleID.isEmpty else {
+            return false
+        }
+        return ignoredBundleIdentifiers.contains(bundleID)
     }
 
     private static func badge(for candidate: AppCandidate, in badges: [String: String]) -> String? {
