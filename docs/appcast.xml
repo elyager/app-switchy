@@ -7,13 +7,14 @@
     <language>en</language>
     <item>
       <title>Version 1.0.0</title>
-      <pubDate>Mon, 14 Dec 2026 00:00:00 +0000</pubDate>
+      <pubDate>Mon, 14 Dec 2026 20:38:54 +0000</pubDate>
       <sparkle:version>1</sparkle:version>
       <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <sparkle:releaseNotesLink>https://github.com/elyager/app-switchy/releases/tag/v1.0.0</sparkle:releaseNotesLink>
       <enclosure
         url="https://github.com/elyager/app-switchy/releases/download/v1.0.0/App-Switchy-1.0.0.dmg"
+        length="1621681"
         type="application/octet-stream" />
     </item>
   </channel>

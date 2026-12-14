@@ -171,7 +171,8 @@ if [[ -d "$FINAL_DMG" ]]; then
     print -u2 "The release destination is a directory: $FINAL_DMG"
     exit 1
 fi
-/usr/bin/lipo "$BUILT_APP/Contents/MacOS/App Switchy" -verify_arch arm64 x86_64
+/usr/bin/lipo "$BUILT_APP/Contents/MacOS/App Switchy" -verify_arch arm64
+/usr/bin/lipo "$BUILT_APP/Contents/MacOS/App Switchy" -verify_arch x86_64
 /usr/bin/codesign --force --options runtime --timestamp \
     --sign "$SIGNING_IDENTITY" --identifier "$BUNDLE_ID" "$BUILT_APP"
 verify_developer_id_app "$BUILT_APP"
@@ -201,7 +202,8 @@ xcrun stapler validate "$CANDIDATE_DMG"
     -mountpoint "$MOUNT_POINT" "$CANDIDATE_DMG"
 DMG_MOUNTED=true
 verify_developer_id_app "$MOUNT_POINT/$APP_NAME"
-/usr/bin/lipo "$MOUNT_POINT/$APP_NAME/Contents/MacOS/App Switchy" -verify_arch arm64 x86_64
+/usr/bin/lipo "$MOUNT_POINT/$APP_NAME/Contents/MacOS/App Switchy" -verify_arch arm64
+/usr/bin/lipo "$MOUNT_POINT/$APP_NAME/Contents/MacOS/App Switchy" -verify_arch x86_64
 xcrun stapler validate "$MOUNT_POINT/$APP_NAME"
 /usr/sbin/spctl --assess --type execute --verbose=2 "$MOUNT_POINT/$APP_NAME"
 /usr/bin/hdiutil detach "$MOUNT_POINT"
