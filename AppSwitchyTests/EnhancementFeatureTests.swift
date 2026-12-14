@@ -292,6 +292,22 @@ final class EnhancementFeatureTests: XCTestCase {
         XCTAssertEqual(upToDateService.state, .upToDate(currentVersion: "1.2.0"))
     }
 
+    func testRepositoryAppcastFeedParsesValidLatestItem() throws {
+        let testFileURL = URL(fileURLWithPath: #filePath)
+        let repoRoot = testFileURL.deletingLastPathComponent().deletingLastPathComponent()
+        let appcastURL = repoRoot.appendingPathComponent("docs/appcast.xml")
+        let data = try Data(contentsOf: appcastURL)
+        let items = SparkleAppcastParser.parse(data)
+
+        let latest = try XCTUnwrap(items.first)
+        XCTAssertEqual(latest.version, "1.0.0")
+        XCTAssertEqual(latest.build, "1")
+        XCTAssertEqual(
+            latest.downloadURL.absoluteString,
+            "https://github.com/elyager/app-switchy/releases/download/v1.0.0/App-Switchy-1.0.0.dmg"
+        )
+    }
+
     func testIgnoredVisibleAndHiddenAppsDoNotLeakIntoDimmedCandidates() {
         let suiteName = "EnhancementFeatureTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

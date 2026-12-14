@@ -9,7 +9,7 @@ App Switchy is a macOS 15+ menu-bar utility that provides a desktop-aware applic
 - Type letters while the switcher is open to filter apps in place (prefix, substring, and fuzzy matching; Backspace edits the query).
 - Press `↓` on a highlighted app to open an Accessibility-powered window-title submenu (`↑`/`↓` or click to switch directly to a specific window without Screen Recording).
 - Tiles can display multi-window count badges and Dock notification badges (read via Accessibility, zero Screen Recording).
-- Settings includes tabbed **General**, **Appearance** (Small/Medium/Large icons, Automatic/Always/Selected-only labels, Center/Near-pointer positioning, badge toggles, and opt-in dimmed minimized/hidden apps), and **Updates** (Sparkle-compatible `appcast.xml` update checks + Homebrew Cask info).
+- Settings includes tabbed **General**, **Appearance** (Small/Medium/Large icons, Automatic/Always/Selected-only labels, Center/Near-pointer positioning, badge toggles, and opt-in dimmed minimized/hidden apps), **Ignored** (exclude specific bundle IDs via running-app picker, `.app` chooser, or manual ID without losing MRU history of other apps), and **Updates** (Sparkle-compatible `appcast.xml` update checks + Homebrew Cask info).
 - A 2-step first-run onboarding guide highlights the zero-Screen-Recording privacy model and walks through enabling Accessibility.
 - The candidate list is captured before the panel appears and stays stable during a switching gesture.
 - Candidates are grouped by application and sorted using a persisted most-recently-used history.
@@ -123,7 +123,27 @@ Create a verified release:
 
 The script validates the selected credentials with Apple, runs the unit tests, builds both `arm64` and `x86_64`, and signs with hardened runtime and a secure timestamp. It notarizes and staples the app, packages it with an Applications shortcut, then signs, notarizes, and staples the DMG. It verifies the DMG checksum, Gatekeeper acceptance, and the signature, ticket, and architectures of the app mounted read-only from the final package.
 
-Only after every check succeeds does it atomically replace `dist/App-Switchy-<version>.dmg`. A failed or rejected notarization leaves the existing DMG untouched. Test results, build logs, notarization responses, and the final SHA-256 are retained in an ignored `dist/release-report.*` directory. Temporary build and packaging files are removed after the run.
+Only after every check succeeds does it atomically replace `dist/App-Switchy-<version>.dmg` and emit a matching `dist/App-Switchy-<version>.dmg.sha256` sidecar. A failed or rejected notarization leaves the existing DMG untouched. Test results, build logs, notarization responses, and the final SHA-256 are retained in an ignored `dist/release-report.*` directory. Temporary build and packaging files are removed after the run.
+
+### Publishing `v1.0.0`, Sparkle appcast & Homebrew Cask
+
+1. Cut the signed, notarized universal DMG locally:
+   ```sh
+   ./scripts/release.sh
+   ```
+2. Update `docs/appcast.xml` (adds RFC-2822 `<pubDate>` and byte `length`) and `Casks/app-switchy.rb` (replaces `:no_check` with the real notarized DMG SHA-256):
+   ```sh
+   ./scripts/update-release-metadata.sh \
+     --version 1.0.0 \
+     --build 1 \
+     --dmg dist/App-Switchy-1.0.0.dmg
+   ```
+3. Enable **Settings → Pages → Build and deployment → Deploy from a branch** (`main` / `/docs`) so GitHub Pages serves `docs/appcast.xml` at `https://elyager.github.io/app-switchy/appcast.xml`. Verify release scripts locally with `./scripts/test-release-metadata.sh` (a maintainer with `workflow` scope can also wire it into `.github/workflows/test.yml`). Commit the updated `docs/appcast.xml` and `Casks/app-switchy.rb`, push `main`, then tag and upload the DMG + `.sha256` to GitHub Releases:
+   ```sh
+   git tag v1.0.0 && git push origin v1.0.0
+   gh release create v1.0.0 dist/App-Switchy-1.0.0.dmg dist/App-Switchy-1.0.0.dmg.sha256 --title "v1.0.0" --generate-notes
+   ```
+4. Copy `Casks/app-switchy.rb` to the `elyager/homebrew-tap` repository (`Casks/app-switchy.rb`) and test installation via `brew install --cask elyager/tap/app-switchy`.
 
 Optional environment settings:
 
