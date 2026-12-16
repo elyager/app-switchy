@@ -78,6 +78,171 @@ final class WindowDiscoveryServiceTests: XCTestCase {
         }
     }
 
+    func testFullScreenSpaceFallsBackToOffSpaceApplicationsInMRUOrder() {
+        withStore { store in
+            store.record(identity: "4")
+            store.record(identity: "3")
+            store.record(identity: "2")
+            var fallbackCalls = 0
+            let service = WindowDiscoveryService(recentStore: store) { window in
+                self.candidate(window)
+            }
+
+            let fullScreenWindow = WindowSnapshot(
+                ownerPID: 2,
+                ownerName: "Browser",
+                layer: 0,
+                alpha: 1,
+                bounds: CGRect(x: 0, y: 33, width: 1440, height: 867),
+                isOnScreen: true,
+                rank: 0
+            )
+            let offSpaceWindows = [
+                fullScreenWindow,
+                WindowSnapshot(ownerPID: 4, ownerName: "Editor", layer: 0, alpha: 1,
+                               bounds: CGRect(x: 50, y: 50, width: 900, height: 600), isOnScreen: false, rank: 1),
+                WindowSnapshot(ownerPID: 4, ownerName: "Editor", layer: 0, alpha: 1,
+                               bounds: CGRect(x: 0, y: 400, width: 500, height: 500), isOnScreen: false, rank: 2),
+                WindowSnapshot(ownerPID: 3, ownerName: "Chat", layer: 0, alpha: 1,
+                               bounds: CGRect(x: 80, y: 80, width: 900, height: 600), isOnScreen: false, rank: 3),
+                WindowSnapshot(ownerPID: 5, ownerName: "Windowless", layer: 0, alpha: 1,
+                               bounds: CGRect(x: 0, y: 400, width: 500, height: 500), isOnScreen: false, rank: 4)
+            ]
+
+            let result = service.candidates(
+                from: [fullScreenWindow],
+                ownPID: 1,
+                displayBounds: [display],
+                allSpaceSnapshots: {
+                    fallbackCalls += 1
+                    return offSpaceWindows
+                }
+            )
+
+            XCTAssertEqual(fallbackCalls, 1)
+            XCTAssertEqual(result.map(\.id), ["2", "3", "4"])
+            XCTAssertTrue(result.allSatisfy { !$0.isMinimizedOrHidden })
+            XCTAssertTrue(result.allSatisfy { $0.windowCount == 1 })
+        }
+    }
+
+    func testElevatedLayerFullScreenVideoFallsBackToOffSpaceApplications() {
+        withStore { store in
+            store.record(identity: "3")
+            var fallbackCalls = 0
+            let service = WindowDiscoveryService(recentStore: store) { window in
+                self.candidate(window)
+            }
+
+            let videoOverlay = WindowSnapshot(
+                ownerPID: 2,
+                ownerName: "VideoPlayer",
+                layer: 1000,
+                alpha: 1,
+                bounds: display,
+                isOnScreen: true,
+                rank: 0
+            )
+            let offSpaceWindows = [
+                WindowSnapshot(ownerPID: 3, ownerName: "Editor", layer: 0, alpha: 1,
+                               bounds: CGRect(x: 50, y: 50, width: 900, height: 600), isOnScreen: false, rank: 1)
+            ]
+
+            let result = service.candidates(
+                from: [videoOverlay],
+                ownPID: 1,
+                displayBounds: [display],
+                allSpaceSnapshots: {
+                    fallbackCalls += 1
+                    return offSpaceWindows
+                }
+            )
+
+            XCTAssertEqual(fallbackCalls, 1)
+            XCTAssertEqual(result.map(\.id), ["3"])
+        }
+    }
+
+    func testNonFullScreenSingleWindowAndMultiAppSpaceSkipOffSpaceFallback() {
+        withStore { store in
+            var fallbackCalls = 0
+            let service = WindowDiscoveryService(recentStore: store) { window in
+                self.candidate(window)
+            }
+
+            let singleNormal = service.candidates(
+                from: [window(pid: 2, rank: 0)],
+                ownPID: 1,
+                displayBounds: [display],
+                allSpaceSnapshots: {
+                    fallbackCalls += 1
+                    return [self.window(pid: 3, rank: 1)]
+                }
+            )
+            XCTAssertEqual(singleNormal.map(\.id), ["2"])
+            XCTAssertEqual(fallbackCalls, 0)
+
+            let fullScreenWithSecondApp = service.candidates(
+                from: [
+                    WindowSnapshot(ownerPID: 2, ownerName: nil, layer: 0, alpha: 1,
+                                   bounds: display, isOnScreen: true, rank: 0),
+                    window(pid: 3, rank: 1)
+                ],
+                ownPID: 1,
+                displayBounds: [display],
+                allSpaceSnapshots: {
+                    fallbackCalls += 1
+                    return [self.window(pid: 4, rank: 2)]
+                }
+            )
+            XCTAssertEqual(fullScreenWithSecondApp.map(\.id), ["2", "3"])
+            XCTAssertEqual(fallbackCalls, 0)
+        }
+    }
+
+    func testSwitcherPanelConfiguresAboveFullScreenWindowLevelAndSpaceBehavior() {
+        let controller = SwitcherPanelController()
+        XCTAssertGreaterThan(controller.panelWindowLevel.rawValue, NSWindow.Level.screenSaver.rawValue)
+        XCTAssertTrue(controller.panelCollectionBehavior.contains(.canJoinAllSpaces))
+        XCTAssertTrue(controller.panelCollectionBehavior.contains(.fullScreenAuxiliary))
+    }
+
+    func testStandardWindowCountExcludesPopupsAndModalsWithoutQueryingSingleWindowApps() {
+        withStore { store in
+            var queriedPIDs: [pid_t] = []
+            let service = WindowDiscoveryService(
+                recentStore: store,
+                resolveCandidate: { window in self.candidate(window) },
+                standardWindowCountProvider: { pid in
+                    queriedPIDs.append(pid)
+                    // PID 2 has 1 standard window + 1 modal/popup on screen -> 1
+                    // PID 3 has 2 standard windows + 1 popup on screen -> 2
+                    return pid == 2 ? 1 : 2
+                }
+            )
+
+            let result = service.candidates(
+                from: [
+                    window(pid: 2, rank: 0),
+                    window(pid: 2, rank: 1),
+                    window(pid: 3, rank: 2),
+                    window(pid: 3, rank: 3),
+                    window(pid: 3, rank: 4),
+                    window(pid: 4, rank: 5)
+                ],
+                ownPID: 1,
+                displayBounds: [display]
+            )
+
+            // Single-window app (PID 4) is never queried via AX.
+            XCTAssertEqual(Set(queriedPIDs), [2, 3])
+            let countsByPID = Dictionary(uniqueKeysWithValues: result.map { ($0.pid, $0.windowCount) })
+            XCTAssertEqual(countsByPID[2], 1)
+            XCTAssertEqual(countsByPID[3], 2)
+            XCTAssertEqual(countsByPID[4], 1)
+        }
+    }
+
     private var display: CGRect { CGRect(x: 0, y: 0, width: 1440, height: 900) }
 
     private func window(pid: pid_t, rank: Int = 0, layer: Int = 0) -> WindowSnapshot {

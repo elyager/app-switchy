@@ -40,7 +40,8 @@ struct SwitcherLayout {
         iconSizePreset: IconSizePreset = .medium,
         labelDisplayMode: LabelDisplayMode = .automatic,
         hasFilterBar: Bool = false,
-        submenuRowCount: Int = 0
+        submenuRowCount: Int = 0,
+        hasWindowCountDots: Bool = false
     ) {
         let targetMaxIcon = iconSizePreset.maxIconSize
         let targetItemWidth = targetMaxIcon + Self.itemHorizontalChrome
@@ -86,6 +87,7 @@ struct SwitcherLayout {
             bottomLabelExtra = 0
         }
 
+        let dotsExtra: CGFloat = hasWindowCountDots ? 10 : 0
         let filterExtra: CGFloat = hasFilterBar ? (Self.filterBarHeight + 8) : 0
         let visibleRows = min(submenuRowCount, Self.maxVisibleSubmenuRows)
         let submenuExtra: CGFloat = visibleRows > 0
@@ -106,7 +108,7 @@ struct SwitcherLayout {
         self.tileHorizontalPadding = horizontalTilePadding
         self.tileCornerRadius = min(22, max(0, 18 * iconRatio))
         self.iconLabelSpacing = spacingBetweenIconAndLabel
-        self.panelHeight = tileHeight + bottomLabelExtra + filterExtra + submenuExtra
+        self.panelHeight = tileHeight + dotsExtra + bottomLabelExtra + filterExtra + submenuExtra
             + Self.verticalPadding * 2 + Self.borderInset * 2 + 8
     }
 
@@ -135,7 +137,8 @@ struct SwitcherLayout {
         iconSizePreset: IconSizePreset = .medium,
         labelDisplayMode: LabelDisplayMode = .automatic,
         hasFilterBar: Bool = false,
-        submenuRowCount: Int = 0
+        submenuRowCount: Int = 0,
+        hasWindowCountDots: Bool = false
     ) -> CGSize {
         let width = panelWidth(
             candidateCount: candidateCount,
@@ -150,7 +153,8 @@ struct SwitcherLayout {
             iconSizePreset: iconSizePreset,
             labelDisplayMode: labelDisplayMode,
             hasFilterBar: hasFilterBar,
-            submenuRowCount: submenuRowCount
+            submenuRowCount: submenuRowCount,
+            hasWindowCountDots: hasWindowCountDots
         )
         return CGSize(width: width, height: layout.panelHeight)
     }

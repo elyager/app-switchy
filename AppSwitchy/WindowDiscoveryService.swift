@@ -1,17 +1,23 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import os
 
 enum WindowFilter {
+    /// Maximum top inset (menu bar / camera notch) allowed when matching a
+    /// native full-screen window against its display's full bounds.
+    private static let maxFullScreenTopInset: CGFloat = 64
+
     static func qualifies(
         _ window: WindowSnapshot,
         ownPID: pid_t,
         displayBounds: [CGRect],
-        ownerIsRegularApplication: Bool
+        ownerIsRegularApplication: Bool,
+        requireOnScreen: Bool = true
     ) -> Bool {
         guard window.ownerPID != ownPID,
               ownerIsRegularApplication,
-              window.isOnScreen,
+              (!requireOnScreen || window.isOnScreen),
               window.layer == 0,
               window.alpha > 0,
               window.bounds.width >= 100,
@@ -21,6 +27,43 @@ enum WindowFilter {
 
         return displayBounds.contains { $0.intersects(window.bounds) }
     }
+
+    static func isFullScreen(
+        _ window: WindowSnapshot,
+        ownPID: pid_t,
+        displayBounds: [CGRect]
+    ) -> Bool {
+        guard window.ownerPID != ownPID,
+              window.isOnScreen,
+              window.layer >= 0,
+              window.alpha > 0 else {
+            return false
+        }
+
+        return displayBounds.contains { display in
+            display.intersects(window.bounds)
+                && window.bounds.width >= display.width - 1
+                && window.bounds.height >= display.height - maxFullScreenTopInset
+        }
+    }
+
+    /// AppKit creates unshown 500x500 off-screen helper windows anchored at
+    /// Cocoa origin (0, 0) (CG origin `(0, display.maxY - 500)`). Skip them
+    /// when falling back to off-Space window discovery.
+    static func isPhantomOffScreenWindow(
+        _ window: WindowSnapshot,
+        displayBounds: [CGRect]
+    ) -> Bool {
+        guard !window.isOnScreen,
+              abs(window.bounds.width - 500) < 0.5,
+              abs(window.bounds.height - 500) < 0.5 else {
+            return false
+        }
+        return displayBounds.contains { display in
+            abs(window.bounds.minX - display.minX) < 0.5
+                && abs(window.bounds.maxY - display.maxY) < 0.5
+        }
+    }
 }
 
 @MainActor
@@ -29,18 +72,21 @@ final class WindowDiscoveryService: WindowDiscovering {
     private let badgeProvider: (any DockBadgeProviding)?
     private let resolveCandidate: @MainActor (WindowSnapshot) -> AppCandidate?
     private let hiddenOrMinimizedAppsProvider: @MainActor (Set<String>, pid_t) -> [AppCandidate]
+    private let standardWindowCountProvider: @MainActor (pid_t) -> Int?
     private let signposter = OSSignposter(subsystem: "com.elyager.AppSwitchy", category: "Switching")
 
     init(
         recentStore: RecentApplicationStore,
         badgeProvider: (any DockBadgeProviding)? = nil,
         resolveCandidate: @escaping @MainActor (WindowSnapshot) -> AppCandidate? = WindowDiscoveryService.resolveCandidate,
-        hiddenOrMinimizedAppsProvider: @escaping @MainActor (Set<String>, pid_t) -> [AppCandidate] = WindowDiscoveryService.defaultHiddenOrMinimizedApps
+        hiddenOrMinimizedAppsProvider: @escaping @MainActor (Set<String>, pid_t) -> [AppCandidate] = WindowDiscoveryService.defaultHiddenOrMinimizedApps,
+        standardWindowCountProvider: @escaping @MainActor (pid_t) -> Int? = WindowDiscoveryService.defaultStandardWindowCount
     ) {
         self.recentStore = recentStore
         self.badgeProvider = badgeProvider
         self.resolveCandidate = resolveCandidate
         self.hiddenOrMinimizedAppsProvider = hiddenOrMinimizedAppsProvider
+        self.standardWindowCountProvider = standardWindowCountProvider
     }
 
     func candidates(scope: DisplayScope, switcherScreen: NSScreen?) -> [AppCandidate] {
@@ -93,7 +139,8 @@ final class WindowDiscoveryService: WindowDiscovering {
             displayBounds: displayBounds,
             badges: badges,
             includeMinimizedAndHidden: includeMinimizedAndHidden,
-            ignoredBundleIdentifiers: ignoredBundleIdentifiers
+            ignoredBundleIdentifiers: ignoredBundleIdentifiers,
+            allSpaceSnapshots: Self.defaultAllSpaceSnapshots
         )
     }
 
@@ -103,11 +150,13 @@ final class WindowDiscoveryService: WindowDiscovering {
         displayBounds: [CGRect],
         badges: [String: String] = [:],
         includeMinimizedAndHidden: Bool = false,
-        ignoredBundleIdentifiers: Set<String> = []
+        ignoredBundleIdentifiers: Set<String> = [],
+        allSpaceSnapshots: () -> [WindowSnapshot] = { [] }
     ) -> [AppCandidate] {
         var grouped: [String: AppCandidate] = [:]
         var windowCounts: [String: Int] = [:]
         var resolvedOwners: Set<pid_t> = []
+        var regularOwnerPIDs: Set<pid_t> = []
         var pidToCandidateID: [pid_t: String] = [:]
 
         for window in snapshots {
@@ -116,11 +165,13 @@ final class WindowDiscoveryService: WindowDiscovering {
             guard WindowFilter.qualifies(window, ownPID: ownPID, displayBounds: displayBounds,
                                          ownerIsRegularApplication: true) else { continue }
             if resolvedOwners.insert(window.ownerPID).inserted {
-                if let candidate = resolveCandidate(window),
-                   !Self.isCandidateIgnored(candidate, ignoredBundleIdentifiers: ignoredBundleIdentifiers) {
-                    pidToCandidateID[window.ownerPID] = candidate.id
-                    if grouped[candidate.id] == nil {
-                        grouped[candidate.id] = candidate
+                if let candidate = resolveCandidate(window) {
+                    regularOwnerPIDs.insert(window.ownerPID)
+                    if !Self.isCandidateIgnored(candidate, ignoredBundleIdentifiers: ignoredBundleIdentifiers) {
+                        pidToCandidateID[window.ownerPID] = candidate.id
+                        if grouped[candidate.id] == nil {
+                            grouped[candidate.id] = candidate
+                        }
                     }
                 }
             }
@@ -129,8 +180,15 @@ final class WindowDiscoveryService: WindowDiscovering {
             }
         }
 
-        let visibleSorted = grouped.values.map { candidate in
+        var visibleSorted = grouped.values.map { candidate in
             let badge = Self.badge(for: candidate, in: badges)
+            let cgCount = max(windowCounts[candidate.id] ?? 1, 1)
+            let refinedCount: Int
+            if cgCount > 1, let standardCount = standardWindowCountProvider(candidate.pid) {
+                refinedCount = max(min(cgCount, standardCount), 1)
+            } else {
+                refinedCount = cgCount
+            }
             return AppCandidate(
                 id: candidate.id,
                 bundleIdentifier: candidate.bundleIdentifier,
@@ -138,11 +196,35 @@ final class WindowDiscoveryService: WindowDiscovering {
                 name: candidate.name,
                 icon: candidate.icon,
                 frontmostWindowRank: candidate.frontmostWindowRank,
-                windowCount: max(windowCounts[candidate.id] ?? 1, 1),
+                windowCount: refinedCount,
                 badgeLabel: badge ?? candidate.badgeLabel,
                 isMinimizedOrHidden: false
             )
         }.sorted(by: compareCandidates)
+
+        // In a native full-screen Space (or when a full-screen video covers the
+        // display), only the full-screen app is on screen. Fall back to normal
+        // windows on other Spaces so the switcher still appears and lets the
+        // user switch out of the full-screen video.
+        if visibleSorted.count <= 1,
+           hasFullScreenRegularApplication(
+               in: snapshots,
+               ownPID: ownPID,
+               displayBounds: displayBounds,
+               resolvedOwners: &resolvedOwners,
+               regularOwnerPIDs: &regularOwnerPIDs
+           ) {
+            let visibleIDs = Set(visibleSorted.map(\.id))
+            let offSpaceCandidates = discoverOffSpaceCandidates(
+                from: allSpaceSnapshots(),
+                ownPID: ownPID,
+                displayBounds: displayBounds,
+                excluding: visibleIDs,
+                badges: badges,
+                ignoredBundleIdentifiers: ignoredBundleIdentifiers
+            )
+            visibleSorted += offSpaceCandidates
+        }
 
         guard includeMinimizedAndHidden else { return visibleSorted }
 
@@ -170,6 +252,125 @@ final class WindowDiscoveryService: WindowDiscovering {
             .sorted(by: compareCandidates)
 
         return visibleSorted + dimmedCandidates
+    }
+
+    private func hasFullScreenRegularApplication(
+        in snapshots: [WindowSnapshot],
+        ownPID: pid_t,
+        displayBounds: [CGRect],
+        resolvedOwners: inout Set<pid_t>,
+        regularOwnerPIDs: inout Set<pid_t>
+    ) -> Bool {
+        for window in snapshots {
+            guard WindowFilter.isFullScreen(window, ownPID: ownPID, displayBounds: displayBounds) else {
+                continue
+            }
+            if regularOwnerPIDs.contains(window.ownerPID) {
+                return true
+            }
+            if resolvedOwners.insert(window.ownerPID).inserted, resolveCandidate(window) != nil {
+                regularOwnerPIDs.insert(window.ownerPID)
+                return true
+            }
+        }
+        return false
+    }
+
+    private func discoverOffSpaceCandidates(
+        from snapshots: [WindowSnapshot],
+        ownPID: pid_t,
+        displayBounds: [CGRect],
+        excluding visibleIDs: Set<String>,
+        badges: [String: String],
+        ignoredBundleIdentifiers: Set<String>
+    ) -> [AppCandidate] {
+        var grouped: [String: AppCandidate] = [:]
+        var resolvedOwners: Set<pid_t> = []
+
+        for window in snapshots {
+            guard WindowFilter.qualifies(
+                window,
+                ownPID: ownPID,
+                displayBounds: displayBounds,
+                ownerIsRegularApplication: true,
+                requireOnScreen: false
+            ),
+            !WindowFilter.isPhantomOffScreenWindow(window, displayBounds: displayBounds) else { continue }
+            if resolvedOwners.insert(window.ownerPID).inserted {
+                if let candidate = resolveCandidate(window),
+                   !visibleIDs.contains(candidate.id),
+                   !Self.isCandidateIgnored(candidate, ignoredBundleIdentifiers: ignoredBundleIdentifiers) {
+                    if grouped[candidate.id] == nil {
+                        grouped[candidate.id] = candidate
+                    }
+                }
+            }
+        }
+
+        // Core Graphics off-screen window lists include unshown AppKit helper
+        // windows, so off-Space fallback candidates report a single window
+        // rather than an inflated window-count badge.
+        return grouped.values.map { candidate in
+            let badge = Self.badge(for: candidate, in: badges)
+            return AppCandidate(
+                id: candidate.id,
+                bundleIdentifier: candidate.bundleIdentifier,
+                pid: candidate.pid,
+                name: candidate.name,
+                icon: candidate.icon,
+                frontmostWindowRank: candidate.frontmostWindowRank,
+                windowCount: 1,
+                badgeLabel: badge ?? candidate.badgeLabel,
+                isMinimizedOrHidden: false
+            )
+        }.sorted(by: compareCandidates)
+    }
+
+    private static func defaultStandardWindowCount(for pid: pid_t) -> Int? {
+        guard AXIsProcessTrusted() else { return nil }
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.05)
+        var windowsRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+              let axWindows = windowsRef as? [AXUIElement] else {
+            return nil
+        }
+
+        var count = 0
+        for element in axWindows {
+            // Only count standard windows; exclude dialogs, modals, sheets,
+            // floating palettes, and popups.
+            var subroleRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+                  let subrole = subroleRef as? String,
+                  subrole == (kAXStandardWindowSubrole as String) else {
+                continue
+            }
+
+            var modalRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXModalAttribute as CFString, &modalRef) == .success,
+               (modalRef as? NSNumber)?.boolValue == true {
+                continue
+            }
+
+            var minimizedRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &minimizedRef) == .success,
+               (minimizedRef as? NSNumber)?.boolValue == true {
+                continue
+            }
+
+            count += 1
+        }
+        return count
+    }
+
+    private static func defaultAllSpaceSnapshots() -> [WindowSnapshot] {
+        let options: CGWindowListOption = [.excludeDesktopElements]
+        guard let rawWindows = CGWindowListCopyWindowInfo(options, kCGNullWindowID)
+                as? [[String: Any]] else {
+            return []
+        }
+        return rawWindows.enumerated().compactMap(Self.parseWindow)
     }
 
     private func compareCandidates(_ left: AppCandidate, _ right: AppCandidate) -> Bool {

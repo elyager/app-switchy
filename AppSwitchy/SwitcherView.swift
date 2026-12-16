@@ -106,13 +106,16 @@ struct SwitcherView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let hasWindowCountDots = model.showWindowCountBadges
+                && model.candidates.contains { $0.windowCount > 1 }
             let layout = SwitcherLayout(
                 candidateCount: model.candidates.count,
                 containerWidth: proxy.size.width,
                 iconSizePreset: model.iconSizePreset,
                 labelDisplayMode: model.labelDisplayMode,
                 hasFilterBar: !model.filterQuery.isEmpty,
-                submenuRowCount: model.expandedWindows.count
+                submenuRowCount: model.expandedWindows.count,
+                hasWindowCountDots: hasWindowCountDots
             )
 
             VStack(spacing: 8) {
@@ -134,7 +137,8 @@ struct SwitcherView: View {
                             candidateView(
                                 candidate,
                                 selected: isSelected,
-                                layout: layout
+                                layout: layout,
+                                reservesDotRow: hasWindowCountDots && layout.iconSize >= 32
                             )
                             .contentShape(
                                 RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
@@ -276,12 +280,13 @@ struct SwitcherView: View {
     private func candidateView(
         _ candidate: AppCandidate,
         selected: Bool,
-        layout: SwitcherLayout
+        layout: SwitcherLayout,
+        reservesDotRow: Bool
     ) -> some View {
         let showsInlineLabel = layout.showsInlineLabels
         let badgeScale = max(0.75, min(1.15, layout.iconSize / 68))
 
-        return VStack(spacing: layout.iconLabelSpacing) {
+        return VStack(spacing: reservesDotRow ? max(4, layout.iconLabelSpacing - 2) : layout.iconLabelSpacing) {
             ZStack {
                 Image(nsImage: candidate.icon)
                     .resizable()
@@ -307,28 +312,14 @@ struct SwitcherView: View {
                         .offset(x: 3, y: -2)
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if model.showWindowCountBadges,
-                   candidate.windowCount > 1,
-                   layout.iconSize >= 32 {
-                    Text("\(candidate.windowCount)")
-                        .font(.system(size: 13 * badgeScale, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6 * badgeScale)
-                        .padding(.vertical, 2 * badgeScale)
-                        .frame(minWidth: 22 * badgeScale, minHeight: 22 * badgeScale)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color.red)
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(.white.opacity(0.35), lineWidth: 0.75)
-                        )
-                        .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
-                        .offset(x: 3, y: 3)
-                }
+
+            if reservesDotRow {
+                windowCountDotsView(
+                    count: candidate.windowCount,
+                    selected: selected,
+                    scale: badgeScale
+                )
+                .frame(height: 6 * badgeScale)
             }
 
             if showsInlineLabel {
@@ -377,6 +368,30 @@ struct SwitcherView: View {
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityAction {
             model.onActivateCandidate(candidate.id)
+        }
+    }
+
+    @ViewBuilder
+    private func windowCountDotsView(count: Int, selected: Bool, scale: CGFloat) -> some View {
+        if count > 1 {
+            let dotCount = min(count, 4)
+            let dotSize = max(3.5, 4.5 * scale)
+            let opacity = selected ? 0.90 : 0.55
+            HStack(spacing: max(2.5, 3.5 * scale)) {
+                ForEach(0..<dotCount, id: \.self) { _ in
+                    Circle()
+                        .fill(.primary.opacity(opacity))
+                        .frame(width: dotSize, height: dotSize)
+                }
+                if count > 4 {
+                    Text("+")
+                        .font(.system(size: max(7.5, 8.5 * scale), weight: .bold, design: .rounded))
+                        .foregroundStyle(.primary.opacity(opacity))
+                        .offset(y: -0.5)
+                }
+            }
+        } else {
+            Color.clear
         }
     }
 }

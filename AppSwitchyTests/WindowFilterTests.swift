@@ -51,6 +51,44 @@ final class WindowFilterTests: XCTestCase {
         ))
     }
 
+    func testDetectsFullScreenWindowsIncludingNotchedAndElevatedLayers() {
+        let notchedDisplay = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        // Exact full display
+        XCTAssertTrue(WindowFilter.isFullScreen(
+            snapshot(bounds: notchedDisplay),
+            ownPID: 999,
+            displayBounds: [notchedDisplay]
+        ))
+        // Native full-screen below a 33pt camera housing
+        XCTAssertTrue(WindowFilter.isFullScreen(
+            snapshot(bounds: CGRect(x: 0, y: 33, width: 1470, height: 923)),
+            ownPID: 999,
+            displayBounds: [notchedDisplay]
+        ))
+        // Full-screen video player rendered on an elevated window layer
+        XCTAssertTrue(WindowFilter.isFullScreen(
+            snapshot(layer: 1000, bounds: notchedDisplay),
+            ownPID: 999,
+            displayBounds: [notchedDisplay]
+        ))
+        // Normal window, off-screen window, or own process must not match
+        XCTAssertFalse(WindowFilter.isFullScreen(
+            snapshot(bounds: CGRect(x: 100, y: 100, width: 800, height: 600)),
+            ownPID: 999,
+            displayBounds: [notchedDisplay]
+        ))
+        XCTAssertFalse(WindowFilter.isFullScreen(
+            snapshot(bounds: notchedDisplay, onScreen: false),
+            ownPID: 999,
+            displayBounds: [notchedDisplay]
+        ))
+        XCTAssertFalse(WindowFilter.isFullScreen(
+            snapshot(pid: 999, bounds: notchedDisplay),
+            ownPID: 999,
+            displayBounds: [notchedDisplay]
+        ))
+    }
+
     private func qualifies(_ window: WindowSnapshot) -> Bool {
         WindowFilter.qualifies(
             window,

@@ -1,6 +1,6 @@
 cask "app-switchy" do
-  version "1.0.0"
-  sha256 "8a55437e4735371e93e6f50853b9f095875391f5c6fc9c39a8905d24b8a5c055"
+  version "1.0.1"
+  sha256 "9accdb98e2060fd4c5cfe3fe34d4969978bf9cd1b3e66262bbeeacc20ff3b4fe"
 
   url "https://github.com/elyager/app-switchy/releases/download/v#{version}/App-Switchy-#{version}.dmg"
   name "App Switchy"

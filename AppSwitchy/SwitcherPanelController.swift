@@ -49,11 +49,16 @@ private final class SwitcherPanel: NSPanel {
 
 @MainActor
 final class SwitcherPanelController: SwitcherPresenting {
+    static let panelLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.assistiveTechHighWindow)))
+
     private let model = SwitcherViewModel()
     private let panel: SwitcherPanel
     private let preferences: AppPreferences?
     private var activeScreen: NSScreen?
     private var initialPointerLocation: NSPoint = .zero
+
+    var panelWindowLevel: NSWindow.Level { panel.level }
+    var panelCollectionBehavior: NSWindow.CollectionBehavior { panel.collectionBehavior }
 
     init(preferences: AppPreferences? = nil) {
         self.preferences = preferences
@@ -66,7 +71,7 @@ final class SwitcherPanelController: SwitcherPresenting {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.level = .popUpMenu
+        panel.level = Self.panelLevel
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
         panel.onPointerMoved = { [weak model] location in
@@ -108,7 +113,10 @@ final class SwitcherPanelController: SwitcherPresenting {
         // Keep keyboard focus away from the previously active application for
         // the complete switching gesture. The nonactivating style lets the
         // panel become key without making App Switchy the active application.
+        // Order front regardless so the panel stays above full-screen videos
+        // and full-screen Spaces while App Switchy remains inactive.
         panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
         return panel.isVisible
     }
 
@@ -162,13 +170,16 @@ final class SwitcherPanelController: SwitcherPresenting {
         let iconPreset = preferences?.iconSizePreset ?? .medium
         let labelMode = preferences?.labelDisplayMode ?? .automatic
         let position = preferences?.panelPosition ?? .center
+        let hasWindowCountDots = model.showWindowCountBadges
+            && model.candidates.contains { $0.windowCount > 1 }
         let size = SwitcherLayout.panelSize(
             candidateCount: model.candidates.count,
             displayWidth: screen.visibleFrame.width,
             iconSizePreset: iconPreset,
             labelDisplayMode: labelMode,
             hasFilterBar: !model.filterQuery.isEmpty,
-            submenuRowCount: model.expandedWindows.count
+            submenuRowCount: model.expandedWindows.count,
+            hasWindowCountDots: hasWindowCountDots
         )
         let origin = SwitcherLayout.panelOrigin(
             size: size,
