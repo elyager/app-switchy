@@ -89,6 +89,18 @@ final class WindowFilterTests: XCTestCase {
         ))
     }
 
+    func testCoversEntireDisplayRejectsMenuBarInsetMaximizedWindows() {
+        let screen = CGRect(x: 0, y: 0, width: 2560, height: 1080)
+        XCTAssertTrue(WindowFilter.coversEntireDisplay(
+            snapshot(bounds: screen),
+            displayBounds: [screen]
+        ))
+        XCTAssertFalse(WindowFilter.coversEntireDisplay(
+            snapshot(bounds: CGRect(x: 0, y: 30, width: 2560, height: 1050)),
+            displayBounds: [screen]
+        ))
+    }
+
     private func qualifies(_ window: WindowSnapshot) -> Bool {
         WindowFilter.qualifies(
             window,

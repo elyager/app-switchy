@@ -77,16 +77,24 @@ final class SwitcherCoordinatorTests: XCTestCase {
         XCTAssertTrue(fixture.activation.requests.isEmpty)
     }
 
-    func testEmptyOrOnlyCurrentApplicationDoesNotPresent() {
+    func testEmptyCandidatesDoesNotPresent() {
         let fixture = Fixture()
         fixture.discovery.result = []
         fixture.cycle()
         XCTAssertFalse(fixture.panel.visible)
-        fixture.discovery.result = [makeCandidate("one", pid: 100)]
-        fixture.cycle()
-        XCTAssertFalse(fixture.panel.visible)
         fixture.coordinator.commit()
         XCTAssertTrue(fixture.activation.requests.isEmpty)
+    }
+
+    func testSingleCurrentApplicationStillPresentsAndCommits() {
+        let fixture = Fixture()
+        fixture.discovery.result = [makeCandidate("one", pid: 100)]
+        fixture.cycle()
+        XCTAssertTrue(fixture.panel.visible)
+        XCTAssertEqual(fixture.panel.selectedID, "one")
+        fixture.coordinator.commit()
+        XCTAssertFalse(fixture.panel.visible)
+        XCTAssertEqual(fixture.activation.requests, ["one"])
     }
 
     func testFailedPresentationCancelsInputAndCannotCommitInvisibleSelection() {

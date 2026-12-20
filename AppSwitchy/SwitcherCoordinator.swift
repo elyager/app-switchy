@@ -138,8 +138,7 @@ final class SwitcherCoordinator {
             includeNotificationBadges: includeNotificationBadges,
             ignoredBundleIdentifiers: ignoredBundleIdentifiers
         )
-        guard !(candidates.count == 1 && candidates.first?.id == currentID),
-              state.begin(candidates: candidates, currentApplicationID: currentID, direction: direction)
+        guard state.begin(candidates: candidates, currentApplicationID: currentID, direction: direction)
         else { return }
 
         logger.debug("Opening switcher with \(candidates.count) candidates")

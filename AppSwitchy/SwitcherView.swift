@@ -100,12 +100,26 @@ final class SwitcherViewModel {
 struct SwitcherView: View {
     @Bindable var model: SwitcherViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     private let panelCornerRadius: CGFloat = 26
 
+    private var selectedAccent: AdaptiveAppAccent {
+        let baseRGB = model.selectedCandidate.map(AppIconColorExtractor.dominantColor(for:))
+            ?? AppIconColorExtractor.systemFallbackAccent()
+        return AppIconColorExtractor.adaptiveAccent(
+            from: baseRGB,
+            colorScheme: colorScheme,
+            increasedContrast: contrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
     var body: some View {
         GeometryReader { proxy in
+            let accent = selectedAccent
             let hasWindowCountDots = model.showWindowCountBadges
                 && model.candidates.contains { $0.windowCount > 1 }
             let layout = SwitcherLayout(
@@ -137,6 +151,7 @@ struct SwitcherView: View {
                             candidateView(
                                 candidate,
                                 selected: isSelected,
+                                accent: accent,
                                 layout: layout,
                                 reservesDotRow: hasWindowCountDots && layout.iconSize >= 32
                             )
@@ -169,7 +184,7 @@ struct SwitcherView: View {
                 }
 
                 if !model.expandedWindows.isEmpty {
-                    windowSubmenuView
+                    windowSubmenuView(accent: accent)
                 }
             }
             .padding(.horizontal, SwitcherLayout.horizontalPadding)
@@ -177,17 +192,24 @@ struct SwitcherView: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .background {
-            TahoeGlassSurface(cornerRadius: panelCornerRadius)
+            TahoeGlassSurface(
+                cornerRadius: panelCornerRadius,
+                tintColor: selectedAccent.panelTintNSColor
+            )
         }
         .overlay {
             if contrast == .increased {
                 RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous)
-                    .strokeBorder(.primary, lineWidth: 1)
+                    .strokeBorder(.primary, lineWidth: 1.5)
             } else {
                 RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity(0.38), .white.opacity(0.10)],
+                            colors: [
+                                selectedAccent.panelBorderColor.opacity(0.42),
+                                .white.opacity(0.18),
+                                selectedAccent.panelBorderColor.opacity(0.22)
+                            ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
@@ -197,6 +219,7 @@ struct SwitcherView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous))
         .padding(SwitcherLayout.borderInset)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selectedAccent)
     }
 
     private var filterBarView: some View {
@@ -221,7 +244,7 @@ struct SwitcherView: View {
         )
     }
 
-    private var windowSubmenuView: some View {
+    private func windowSubmenuView(accent: AdaptiveAppAccent) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Divider()
                 .padding(.bottom, 2)
@@ -260,12 +283,17 @@ struct SwitcherView: View {
                         .frame(height: SwitcherLayout.submenuRowHeight - 2)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(
-                                    isWindowSelected
-                                        ? Color(nsColor: .controlAccentColor).opacity(contrast == .increased ? 0.35 : 0.24)
-                                        : .clear
-                                )
+                                .fill(isWindowSelected ? accent.tileFillColor : .clear)
                         )
+                        .overlay {
+                            if isWindowSelected {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(
+                                        accent.tileBorderColor.opacity(contrast == .increased ? 1.0 : 0.65),
+                                        lineWidth: contrast == .increased ? 1.5 : 1
+                                    )
+                            }
+                        }
                         .contentShape(Rectangle())
                         .onTapGesture {
                             model.onActivateWindow(window.id)
@@ -280,6 +308,7 @@ struct SwitcherView: View {
     private func candidateView(
         _ candidate: AppCandidate,
         selected: Bool,
+        accent: AdaptiveAppAccent,
         layout: SwitcherLayout,
         reservesDotRow: Bool
     ) -> some View {
@@ -344,18 +373,14 @@ struct SwitcherView: View {
         .frame(minHeight: showsInlineLabel ? nil : 44)
         .background {
             RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
-                .fill(
-                    selected
-                        ? Color(nsColor: .controlAccentColor).opacity(contrast == .increased ? 0.35 : 0.24)
-                        : .white.opacity(0.035)
-                )
+                .fill(selected ? accent.tileFillColor : .white.opacity(0.035))
         }
         .overlay {
             if selected {
                 RoundedRectangle(cornerRadius: layout.tileCornerRadius, style: .continuous)
                     .strokeBorder(
-                        contrast == .increased ? Color.primary : .white.opacity(0.28),
-                        lineWidth: contrast == .increased ? 2 : 1
+                        accent.tileBorderColor,
+                        lineWidth: contrast == .increased ? 2 : 1.25
                     )
             }
         }

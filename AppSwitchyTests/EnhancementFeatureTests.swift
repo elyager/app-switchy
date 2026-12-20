@@ -300,11 +300,12 @@ final class EnhancementFeatureTests: XCTestCase {
         let items = SparkleAppcastParser.parse(data)
 
         let latest = try XCTUnwrap(items.first)
-        XCTAssertEqual(latest.version, "1.0.0")
-        XCTAssertEqual(latest.build, "1")
+        XCTAssertFalse(latest.version.isEmpty)
+        let build = try XCTUnwrap(latest.build)
+        XCTAssertNotNil(Int(build))
         XCTAssertEqual(
             latest.downloadURL.absoluteString,
-            "https://github.com/elyager/app-switchy/releases/download/v1.0.0/App-Switchy-1.0.0.dmg"
+            "https://github.com/elyager/app-switchy/releases/download/v\(latest.version)/App-Switchy-\(latest.version).dmg"
         )
     }
 

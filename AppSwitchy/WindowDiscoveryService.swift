@@ -47,6 +47,21 @@ enum WindowFilter {
         }
     }
 
+    /// True when the window covers the full display bounds including the menu
+    /// bar area, distinguishing true full-screen windows from normal maximized
+    /// desktop windows when Accessibility metadata is unavailable.
+    static func coversEntireDisplay(
+        _ window: WindowSnapshot,
+        displayBounds: [CGRect]
+    ) -> Bool {
+        displayBounds.contains { display in
+            display.intersects(window.bounds)
+                && window.bounds.minY <= display.minY + 1
+                && window.bounds.width >= display.width - 1
+                && window.bounds.height >= display.height - 1
+        }
+    }
+
     /// AppKit creates unshown 500x500 off-screen helper windows anchored at
     /// Cocoa origin (0, 0) (CG origin `(0, display.maxY - 500)`). Skip them
     /// when falling back to off-Space window discovery.
@@ -73,6 +88,7 @@ final class WindowDiscoveryService: WindowDiscovering {
     private let resolveCandidate: @MainActor (WindowSnapshot) -> AppCandidate?
     private let hiddenOrMinimizedAppsProvider: @MainActor (Set<String>, pid_t) -> [AppCandidate]
     private let standardWindowCountProvider: @MainActor (pid_t) -> Int?
+    private let isFullScreenWindowProvider: @MainActor (WindowSnapshot) -> Bool?
     private let signposter = OSSignposter(subsystem: "com.elyager.AppSwitchy", category: "Switching")
 
     init(
@@ -80,13 +96,15 @@ final class WindowDiscoveryService: WindowDiscovering {
         badgeProvider: (any DockBadgeProviding)? = nil,
         resolveCandidate: @escaping @MainActor (WindowSnapshot) -> AppCandidate? = WindowDiscoveryService.resolveCandidate,
         hiddenOrMinimizedAppsProvider: @escaping @MainActor (Set<String>, pid_t) -> [AppCandidate] = WindowDiscoveryService.defaultHiddenOrMinimizedApps,
-        standardWindowCountProvider: @escaping @MainActor (pid_t) -> Int? = WindowDiscoveryService.defaultStandardWindowCount
+        standardWindowCountProvider: @escaping @MainActor (pid_t) -> Int? = WindowDiscoveryService.defaultStandardWindowCount,
+        isFullScreenWindowProvider: @escaping @MainActor (WindowSnapshot) -> Bool? = WindowDiscoveryService.defaultIsFullScreenWindow
     ) {
         self.recentStore = recentStore
         self.badgeProvider = badgeProvider
         self.resolveCandidate = resolveCandidate
         self.hiddenOrMinimizedAppsProvider = hiddenOrMinimizedAppsProvider
         self.standardWindowCountProvider = standardWindowCountProvider
+        self.isFullScreenWindowProvider = isFullScreenWindowProvider
     }
 
     func candidates(scope: DisplayScope, switcherScreen: NSScreen?) -> [AppCandidate] {
@@ -265,11 +283,33 @@ final class WindowDiscoveryService: WindowDiscovering {
             guard WindowFilter.isFullScreen(window, ownPID: ownPID, displayBounds: displayBounds) else {
                 continue
             }
+            let isRegular: Bool
             if regularOwnerPIDs.contains(window.ownerPID) {
+                isRegular = true
+            } else if resolvedOwners.insert(window.ownerPID).inserted, resolveCandidate(window) != nil {
+                regularOwnerPIDs.insert(window.ownerPID)
+                isRegular = true
+            } else {
+                isRegular = false
+            }
+            guard isRegular else { continue }
+
+            // Elevated-layer full-screen overlays (e.g. full-screen video players)
+            // are never ordinary maximized desktop windows.
+            if window.layer > 0 {
                 return true
             }
-            if resolvedOwners.insert(window.ownerPID).inserted, resolveCandidate(window) != nil {
-                regularOwnerPIDs.insert(window.ownerPID)
+
+            // A normal maximized window on a regular desktop Space can fill the
+            // display below the menu bar (or all of it with auto-hidden menu bar).
+            // Confirm native full-screen via Accessibility before pulling in
+            // off-Space windows; fall back to strict full-display coverage only
+            // when Accessibility metadata is unavailable.
+            if let confirmedFullScreen = isFullScreenWindowProvider(window) {
+                if confirmedFullScreen {
+                    return true
+                }
+            } else if WindowFilter.coversEntireDisplay(window, displayBounds: displayBounds) {
                 return true
             }
         }
@@ -362,6 +402,66 @@ final class WindowDiscoveryService: WindowDiscovering {
             count += 1
         }
         return count
+    }
+
+    private static func defaultIsFullScreenWindow(for window: WindowSnapshot) -> Bool? {
+        guard AXIsProcessTrusted() else { return nil }
+        let appElement = AXUIElementCreateApplication(window.ownerPID)
+        AXUIElementSetMessagingTimeout(appElement, 0.05)
+        var windowsRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+              let axWindows = windowsRef as? [AXUIElement],
+              !axWindows.isEmpty else {
+            return nil
+        }
+
+        if let matched = axWindows.first(where: { element in
+            guard let frame = axWindowFrame(for: element) else { return false }
+            return framesMatch(frame, window.bounds)
+        }) {
+            var fullScreenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(matched, "AXFullScreen" as CFString, &fullScreenRef) == .success,
+               let isFullScreen = (fullScreenRef as? NSNumber)?.boolValue {
+                return isFullScreen
+            }
+            return false
+        }
+
+        for element in axWindows {
+            var fullScreenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, "AXFullScreen" as CFString, &fullScreenRef) == .success,
+               (fullScreenRef as? NSNumber)?.boolValue == true {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func axWindowFrame(for element: AXUIElement) -> CGRect? {
+        var positionRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionRef) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let posValue = positionRef,
+              let sizeValue = sizeRef,
+              CFGetTypeID(posValue) == AXValueGetTypeID(),
+              CFGetTypeID(sizeValue) == AXValueGetTypeID() else {
+            return nil
+        }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(posValue as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) else {
+            return nil
+        }
+        return CGRect(origin: origin, size: size)
+    }
+
+    private static func framesMatch(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 2) -> Bool {
+        abs(lhs.minX - rhs.minX) <= tolerance
+            && abs(lhs.minY - rhs.minY) <= tolerance
+            && abs(lhs.width - rhs.width) <= tolerance
+            && abs(lhs.height - rhs.height) <= tolerance
     }
 
     private static func defaultAllSpaceSnapshots() -> [WindowSnapshot] {

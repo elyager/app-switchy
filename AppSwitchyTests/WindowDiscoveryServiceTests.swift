@@ -84,9 +84,11 @@ final class WindowDiscoveryServiceTests: XCTestCase {
             store.record(identity: "3")
             store.record(identity: "2")
             var fallbackCalls = 0
-            let service = WindowDiscoveryService(recentStore: store) { window in
-                self.candidate(window)
-            }
+            let service = WindowDiscoveryService(
+                recentStore: store,
+                resolveCandidate: { window in self.candidate(window) },
+                isFullScreenWindowProvider: { _ in true }
+            )
 
             let fullScreenWindow = WindowSnapshot(
                 ownerPID: 2,
@@ -160,6 +162,88 @@ final class WindowDiscoveryServiceTests: XCTestCase {
 
             XCTAssertEqual(fallbackCalls, 1)
             XCTAssertEqual(result.map(\.id), ["3"])
+        }
+    }
+
+    func testMaximizedDesktopWindowDoesNotPullInOffSpaceApps() {
+        withStore { store in
+            var fallbackCalls = 0
+            let maximizedBelowMenuBar = WindowSnapshot(
+                ownerPID: 2,
+                ownerName: "Slack",
+                layer: 0,
+                alpha: 1,
+                bounds: CGRect(x: 0, y: 30, width: 1440, height: 870),
+                isOnScreen: true,
+                rank: 0
+            )
+            let offSpaceWindow = WindowSnapshot(
+                ownerPID: 3,
+                ownerName: "Editor",
+                layer: 0,
+                alpha: 1,
+                bounds: CGRect(x: 50, y: 50, width: 900, height: 600),
+                isOnScreen: false,
+                rank: 1
+            )
+
+            // When AX confirms the window is not native full-screen (even if it fills the display).
+            let axFalseService = WindowDiscoveryService(
+                recentStore: store,
+                resolveCandidate: { window in self.candidate(window) },
+                isFullScreenWindowProvider: { _ in false }
+            )
+            let belowMenuResult = axFalseService.candidates(
+                from: [maximizedBelowMenuBar],
+                ownPID: 1,
+                displayBounds: [display],
+                allSpaceSnapshots: {
+                    fallbackCalls += 1
+                    return [offSpaceWindow]
+                }
+            )
+            XCTAssertEqual(belowMenuResult.map(\.id), ["2"])
+            XCTAssertEqual(fallbackCalls, 0)
+
+            let autoHiddenMenuBarMaximized = WindowSnapshot(
+                ownerPID: 2,
+                ownerName: "Slack",
+                layer: 0,
+                alpha: 1,
+                bounds: display,
+                isOnScreen: true,
+                rank: 0
+            )
+            let autoHiddenResult = axFalseService.candidates(
+                from: [autoHiddenMenuBarMaximized],
+                ownPID: 1,
+                displayBounds: [display],
+                allSpaceSnapshots: {
+                    fallbackCalls += 1
+                    return [offSpaceWindow]
+                }
+            )
+            XCTAssertEqual(autoHiddenResult.map(\.id), ["2"])
+            XCTAssertEqual(fallbackCalls, 0)
+
+            // Even when AX metadata is unavailable, a window inset below the menu bar
+            // must not be mistaken for a full-screen Space.
+            let axUnavailableService = WindowDiscoveryService(
+                recentStore: store,
+                resolveCandidate: { window in self.candidate(window) },
+                isFullScreenWindowProvider: { _ in nil }
+            )
+            let axUnavailableResult = axUnavailableService.candidates(
+                from: [maximizedBelowMenuBar],
+                ownPID: 1,
+                displayBounds: [display],
+                allSpaceSnapshots: {
+                    fallbackCalls += 1
+                    return [offSpaceWindow]
+                }
+            )
+            XCTAssertEqual(axUnavailableResult.map(\.id), ["2"])
+            XCTAssertEqual(fallbackCalls, 0)
         }
     }
 
